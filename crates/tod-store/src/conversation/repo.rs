@@ -419,7 +419,10 @@ impl<'a> ConversationRepo<'a> {
              JOIN conversations c ON c.id = t.conversation_id
              WHERE t.role IN ('user', 'continuation')
                AND t.seq = (SELECT MAX(seq) FROM conversation_turns
-                            WHERE conversation_id = t.conversation_id)",
+                            WHERE conversation_id = t.conversation_id)
+               -- A chat tod-agentd hosts, which closes its own
+               -- (`chats::Op::CloseInterrupted`).
+               AND NOT EXISTS (SELECT 1 FROM chat_state s WHERE s.conversation_id = t.conversation_id)",
         )?;
         let waiting = stmt
             .query_map([], |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?)))?

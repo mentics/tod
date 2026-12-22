@@ -1,269 +1,400 @@
-//! A slot panel for Zeron's session view and composer, backed by local ACP.
+//! The conversation panels: each shows one of core's conversations
+//! (`tod_core::chat`) and passes on what the user does. The conversations run
+//! in `tod-agentd`, any number at once, whether or not a panel shows them;
+//! nothing here starts an agent, keeps a transcript or knows a provider.
 
-mod acp;
-mod bridge;
+mod marks;
+mod page;
+mod picker;
+mod source;
 mod stubs;
 
 use std::{
-    fs,
-    io::{self, Write},
-    path::{Path, PathBuf},
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    path::PathBuf,
     rc::Rc,
     sync::Arc,
 };
 
-use std::cell::RefCell;
-
-use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tod_agent::AgentLaunchOptions;
+use tod_core::chat::{Mark, Overview, Page};
+use tod_store::{
+    chats::{Live, Send},
+    conversation::{Focus, TurnRole},
+};
+use tokio::sync::mpsc::UnboundedReceiver;
 use uuid::Uuid;
 use zgx::{
     compose::{NodeHandle, prelude::*},
-    reactive::{Runtime, Signal},
+    reactive::Signal,
 };
 use zgx_desktop::{Application, FontData, WindowContext};
-use zgx_script::ScriptHost;
+use zgx_script::{ScriptHost, Value};
 
-use crate::{control, text_box::Number};
-pub(crate) use acp::Harness;
+pub(crate) use marks::bubble;
+pub(crate) use source::{Memory, Source};
 
-#[derive(Clone, Default, PartialEq, Eq)]
-pub(crate) struct Context {
-    pub key: String,
-    pub title: String,
-    pub description: String,
-    pub cwd: Option<PathBuf>,
+use crate::{shell::layout::SlotId, text_box::Number};
+
+/// What a conversation is about: an item, or one request on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct About {
+    pub node: Uuid,
+    pub request: Option<Uuid>,
+}
+
+/// A conversation to show.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Ask {
+    pub about: About,
+    /// This one (a lesson's evidence leads to the one it was captured in),
+    /// else the one last open for `about`, else its latest.
+    pub conversation: Option<Uuid>,
+    /// Scroll to this message (1-based, as a lesson's `turn` counts them).
+    pub turn: Option<i64>,
+    /// Why it was opened here.
     pub note: Option<String>,
-    pub decision_discussion: bool,
-    pub preferred_harness: Option<Harness>,
-    /// Open this session of the conversation, when it has it (a lesson's
-    /// evidence leads to the session it was captured in).
-    pub session: Option<Uuid>,
-    /// Scroll the open session to this message (1-based, as a lesson's
-    /// `turn` counts them) once it is shown.
-    pub focus_turn: Option<i64>,
-    /// A read-only window (`--read-only`): the conversation can be read, never
-    /// continued, so no agent is started and the composer is closed.
-    pub read_only: bool,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct Session {
-    id: Uuid,
-    harness: acp::Harness,
-    updated: i64,
-    messages: Vec<bridge::Message>,
-}
-
-impl Session {
-    fn new(preferred_harness: Option<Harness>) -> Self {
-        Self {
-            id: Uuid::new_v4(),
-            harness: preferred_harness.unwrap_or(Harness::Claude),
-            updated: 0,
-            messages: Vec::new(),
-        }
+impl Ask {
+    pub fn about(node: Uuid) -> Self {
+        Self { about: About { node, request: None }, conversation: None, turn: None, note: None }
     }
-
-    fn title(&self) -> String {
-        self.messages
-            .iter()
-            .find_map(bridge::Message::opening)
-            .map(|message| message.lines().next().unwrap_or_default())
-            .filter(|line| !line.is_empty())
-            .map(|line| line.chars().take(90).collect())
-            .unwrap_or_else(|| "New chat".into())
-    }
-}
-
-#[cfg(feature = "live")]
-impl Session {
-    pub(crate) fn from_tod(
-        conversation: tod_store::conversation::Conversation,
-        turns: Vec<tod_store::conversation::Turn>,
-    ) -> Self {
-        let harness = match conversation.platform.as_deref() {
-            Some("open_ai" | "openai" | "codex") => acp::Harness::Codex,
-            _ => acp::Harness::Claude,
-        };
-        Self {
-            id: conversation.id,
-            harness,
-            updated: conversation.updated_at,
-            messages: turns
-                .into_iter()
-                .map(|turn| bridge::Message::from_tod(harness, conversation.model.as_deref(), turn))
-                .collect(),
-        }
-    }
-}
-
-fn folder(root: &Path, key: &str) -> PathBuf {
-    let name: String = key
-        .as_bytes()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    root.join(name)
-}
-
-fn save(root: &Path, key: &str, session: &Session) -> io::Result<()> {
-    let dir = folder(root, key);
-    fs::create_dir_all(&dir)?;
-    let file = dir.join(format!("{}.json", session.id));
-    let temporary = dir.join(format!("{}.tmp", Uuid::new_v4()));
-    let result = (|| {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut output = options.open(&temporary)?;
-        serde_json::to_writer(&mut output, session)?;
-        output.flush()?;
-        output.sync_all()?;
-        drop(output);
-        fs::rename(&temporary, file)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(temporary);
-    }
-    result
-}
-
-fn history(root: &Path, key: &str) -> io::Result<Vec<Session>> {
-    let entries = match fs::read_dir(folder(root, key)) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error),
-    };
-    let mut sessions = Vec::new();
-    for entry in entries {
-        let path = entry?.path();
-        if path.extension().is_some_and(|ext| ext == "json") {
-            sessions.push(serde_json::from_reader::<_, Session>(fs::File::open(
-                path,
-            )?)?);
-        }
-    }
-    sessions.sort_by_key(|session| std::cmp::Reverse((session.updated, session.id)));
-    Ok(sessions)
 }
 
 /// Records a lesson captured in a conversation; the answer is the new lesson's item id.
-/// An agent session a chat message opened.
-pub(crate) struct StartedSession {
-    pub harness: acp::Harness,
-    pub agent_session_id: String,
-    /// tod's key for it, `chat-<conversation id>`.
-    pub key: String,
-    pub title: String,
-    pub cwd: PathBuf,
-}
-
-/// Records an agent session in the data root.
-pub(crate) type RecordSession = Rc<dyn Fn(StartedSession) -> crate::collection::draft::Pending<()>>;
-
 pub(crate) type ChatImprove = Rc<dyn Fn(crate::collection::improve::Capture) -> crate::collection::draft::Pending<String>>;
 
-#[derive(Clone, PartialEq, Eq)]
-struct Placement {
-    context: Context,
-    session: Uuid,
-    archived: bool,
+/// The slots that show a conversation now. Reading it follows the layout.
+type OnScreen = Rc<dyn Fn() -> Vec<SlotId>>;
+
+/// A window's conversations: what is happening in every one, and the panels.
+#[derive(Clone)]
+pub(crate) struct Chats(Rc<Inner>);
+
+struct Inner {
+    source: Rc<dyn Source>,
+    live: Signal<HashMap<Uuid, Live>>,
+    overview: Signal<Overview>,
+    /// Why the marks and agents could not be read.
+    problem: Signal<String>,
+    reading: Rounds,
+    panels: RefCell<HashMap<SlotId, Panel>>,
+    /// The conversation last open for each thing.
+    last: RefCell<HashMap<About, Uuid>>,
+    improve: RefCell<Option<ChatImprove>>,
+    on_screen: RefCell<Option<OnScreen>>,
+    active: Signal<bool>,
+    runtime: zgx::reactive::Runtime,
+    viewport: Signal<(f32, f32)>,
+    tasks: zgx_desktop::TaskSpawner,
+    path: PathBuf,
 }
 
+/// Reads that must end with the newest state: asked again while one runs, it
+/// runs once more.
+#[derive(Default)]
+struct Rounds {
+    running: Cell<bool>,
+    again: Cell<bool>,
+}
+
+impl Rounds {
+    /// Whether the caller is the one to read now.
+    fn start(&self) -> bool {
+        if self.running.replace(true) {
+            self.again.set(true);
+            return false;
+        }
+        true
+    }
+
+    /// Whether to read once more.
+    fn more(&self) -> bool {
+        let again = self.again.replace(false);
+        self.running.set(again);
+        again
+    }
+}
+
+impl Chats {
+    pub fn new(cx: &WindowContext, source: Rc<dyn Source>, path: PathBuf) -> Self {
+        let chats = Self(Rc::new(Inner {
+            source,
+            live: cx.ui.signal(HashMap::new()),
+            overview: cx.ui.signal(Overview { marks: HashMap::new(), providers: Vec::new() }),
+            problem: cx.ui.signal(String::new()),
+            reading: Rounds::default(),
+            panels: RefCell::default(),
+            last: RefCell::default(),
+            improve: RefCell::default(),
+            on_screen: RefCell::default(),
+            active: cx.ui.observe_window_active(),
+            runtime: cx.ui.runtime.clone(),
+            viewport: cx.viewport.clone(),
+            tasks: cx.tasks.clone(),
+            path,
+        }));
+        chats.read_overview();
+        chats
+    }
+
+    /// Follow what the running conversations do, and the store.
+    pub fn follow(&self, mut live: UnboundedReceiver<Live>, mut changes: UnboundedReceiver<Result<(), String>>) {
+        let chats = self.clone();
+        self.0.tasks.spawn(async move {
+            while let Some(first) = live.recv().await {
+                // Replies stream in small pieces: take all that are waiting at once.
+                let mut news = HashMap::from([(first.conversation, first)]);
+                while let Ok(next) = live.try_recv() {
+                    news.insert(next.conversation, next);
+                }
+                chats.take(news);
+            }
+        });
+        let chats = self.clone();
+        self.0.tasks.spawn(async move {
+            while let Some(change) = changes.recv().await {
+                match change {
+                    Ok(()) => {
+                        chats.read_overview();
+                        for panel in chats.panels() {
+                            panel.refresh();
+                        }
+                    }
+                    Err(error) => {
+                        chats.0.problem.set(error);
+                    }
+                }
+            }
+        });
+    }
+
+    fn take(&self, news: HashMap<Uuid, Live>) {
+        let mut remark = false;
+        self.0.live.update(|all| {
+            for (id, live) in &news {
+                let before = all.insert(*id, live.clone());
+                remark |= before.as_ref().and_then(Mark::of_live) != Mark::of_live(live);
+            }
+        });
+        if remark {
+            self.read_overview();
+        }
+        for panel in self.panels() {
+            panel.take(&news);
+        }
+    }
+
+    fn read_overview(&self) {
+        if !self.0.reading.start() {
+            return;
+        }
+        let chats = self.clone();
+        self.0.tasks.spawn(async move {
+            loop {
+                let live = chats.0.live.with_untracked(|live| live.values().cloned().collect());
+                match chats.0.source.overview(live).await {
+                    Ok(overview) => {
+                        if chats.0.overview.with_untracked(|old| *old != overview) {
+                            chats.0.overview.set(overview);
+                            for panel in chats.panels() {
+                                panel.publish();
+                            }
+                        }
+                        chats.0.problem.set(String::new());
+                    }
+                    Err(error) => {
+                        chats.0.problem.set(error);
+                    }
+                }
+                if !chats.0.reading.more() {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// An item's bubble. Reading it follows the item.
+    pub fn mark(&self, node: &str) -> Option<Mark> {
+        let node = Uuid::parse_str(node).ok()?;
+        self.0.overview.with(|overview| overview.marks.get(&node).copied())
+    }
+
+    fn panels(&self) -> Vec<Panel> {
+        self.0.panels.borrow().values().cloned().collect()
+    }
+
+    /// The panel of `slot`, made when first asked for.
+    pub fn panel(&self, slot: SlotId) -> Panel {
+        if let Some(panel) = self.0.panels.borrow().get(&slot) {
+            return panel.clone();
+        }
+        let panel = Panel::new(self.clone(), slot);
+        self.0.panels.borrow_mut().insert(slot, panel.clone());
+        panel
+    }
+
+    /// Say which slots show a conversation, and which one has the keyboard.
+    /// Panels of slots that are gone are let go; their conversations run on.
+    pub fn follow_layout(&self, layout: Rc<dyn Fn() -> crate::shell::layout::Layout>) -> zgx::reactive::Effect {
+        let shows = |layout: &crate::shell::layout::Layout, slot: SlotId| {
+            layout.panel(slot) == Some(&crate::shell::layout::Panel::Conversation)
+        };
+        let read = layout.clone();
+        *self.0.on_screen.borrow_mut() = Some(Rc::new(move || {
+            let layout = read();
+            layout.slots().filter(|slot| shows(&layout, *slot)).collect()
+        }));
+        let (chats, active) = (self.clone(), self.0.active.clone());
+        self.0.runtime.effect(move || {
+            let layout = layout();
+            active.get();
+            let slots: Vec<SlotId> = layout.slots().collect();
+            chats.0.panels.borrow_mut().retain(|slot, _| slots.contains(slot));
+            for panel in chats.panels() {
+                panel.set_has_keys(layout.focus() == panel.slot && shows(&layout, panel.slot));
+                panel.tell_seen();
+            }
+        })
+    }
+
+    fn is_on_screen(&self, slot: SlotId) -> bool {
+        let read = self.0.on_screen.borrow().clone();
+        read.is_some_and(|read| read().contains(&slot))
+    }
+
+    /// Whether a request is being discussed in a panel on screen.
+    pub fn decision_discussion_open(&self) -> bool {
+        let read = self.0.on_screen.borrow().clone();
+        read.is_some_and(|read| {
+            read().into_iter().any(|slot| {
+                self.panel(slot).shown.with(|shown| shown.as_ref().is_some_and(|shown| shown.ask.about.request.is_some()))
+            })
+        })
+    }
+
+    /// What Improve this does with a lesson written in a conversation.
+    pub fn set_improve(&self, improve: ChatImprove) {
+        *self.0.improve.borrow_mut() = Some(improve);
+    }
+}
+
+/// What a panel shows.
+#[derive(Clone, PartialEq)]
+struct Shown {
+    ask: Ask,
+    /// `None` until the first read says which is the latest.
+    id: Option<Uuid>,
+    page: Option<Page>,
+    live: Option<Live>,
+    sending: Option<Sending>,
+    /// The page's own ids of turns it sent, by sequence.
+    sent: HashMap<i64, String>,
+    /// What the user picked since the last message; `Some(None)` is the default.
+    pick: Option<Option<AgentLaunchOptions>>,
+    error: Option<String>,
+    /// The turn already reported as seen.
+    told: i64,
+}
+
+#[derive(Clone, PartialEq)]
+struct Sending {
+    row: page::Sending,
+    /// The last stored turn when it was sent: its own turn comes after.
+    after: i64,
+}
+
+impl Shown {
+    fn new(ask: Ask, id: Option<Uuid>) -> Self {
+        Self { ask, id, page: None, live: None, sending: None, sent: HashMap::new(), pick: None, error: None, told: 0 }
+    }
+
+    fn chat(&self) -> Option<&tod_core::chat::Chat> {
+        self.page.as_ref()?.chat.as_ref()
+    }
+
+    fn running(&self) -> bool {
+        self.live.as_ref().is_some_and(|live| live.running)
+    }
+
+    fn has_messages(&self) -> bool {
+        self.sending.is_some() || self.running() || self.chat().is_some_and(|chat| !chat.turns.is_empty())
+    }
+
+    /// What the user chose for it, unsent or sent; `None` is the default.
+    fn chosen(&self) -> Option<AgentLaunchOptions> {
+        self.pick.clone().unwrap_or_else(|| self.chat()?.chosen.clone())
+    }
+
+    /// What the next message runs on.
+    fn launch(&self) -> Option<AgentLaunchOptions> {
+        let page = self.page.as_ref()?;
+        if let Some(chat) = &page.chat
+            && !chat.writable()
+        {
+            return Some(chat.used.clone().unwrap_or_else(|| page.default_launch.clone()));
+        }
+        Some(self.chosen().unwrap_or_else(|| page.default_launch.clone()))
+    }
+
+    fn last_seq(&self) -> i64 {
+        self.chat().map_or(0, tod_core::chat::Chat::last_seq)
+    }
+
+    /// What it is doing now. A turn whose reply is stored is over.
+    fn set_live(&mut self, live: Option<Live>) {
+        self.live = match self.page.as_mut().and_then(|page| page.chat.as_mut()) {
+            Some(chat) => {
+                chat.set_live(live);
+                chat.live.clone()
+            }
+            None => live,
+        };
+    }
+}
+
+/// One slot's conversation.
 #[derive(Clone)]
-pub(crate) struct Slot {
+pub(crate) struct Panel {
+    chats: Chats,
+    slot: SlotId,
     host: Rc<ScriptHost>,
-    bridge: Rc<bridge::Chat>,
-    path: PathBuf,
-    placement: Signal<Option<Placement>>,
-    visible: Signal<bool>,
-    expanded: Signal<bool>,
-    problem: Signal<String>,
-    updated: Signal<u64>,
-    scroll: Signal<f32>,
-    runtime: Runtime,
-    tasks: zgx_desktop::TaskSpawner,
     /// The mounted chat, for reaching its window.
     root: Rc<RefCell<Option<NodeHandle>>>,
-    /// How many times a message has been asked for (`tod.chat.focus`).
-    focus_count: std::cell::Cell<u64>,
-    /// Records a lesson from this conversation (Improve this).
-    improve: Rc<RefCell<Option<ChatImprove>>>,
+    /// Why the page could not be loaded.
+    broken: Option<String>,
+    shown: Signal<Option<Shown>>,
+    reading: Rc<Rounds>,
+    expanded: Signal<bool>,
+    scroll: Signal<f32>,
+    focus_count: Rc<Cell<u64>>,
     improving: Signal<bool>,
     improve_text: Signal<String>,
     improve_notice: Signal<String>,
-    #[cfg(feature = "live")]
-    previous: Rc<RefCell<Vec<Session>>>,
 }
 
-impl Slot {
-    pub fn decision_discussion_open(&self) -> bool {
-        self.visible.get()
-            && self.placement.with(|placement| {
-                placement.as_ref().is_some_and(|item| item.context.decision_discussion)
-            })
-    }
-
-    /// Whether the open conversation's composer holds an unsent message.
-    pub fn has_unsent(&self) -> bool {
-        self.bridge.has_unsent()
-    }
-
-    /// Smoke checks: an archived conversation of `turns` messages (odd ones the
-    /// user's), as the tod store's sessions arrive, to open at a message. An
-    /// archived session starts no agent.
-    #[cfg(feature = "live")]
-    pub fn archived_session_for_smoke(turns: usize) -> Session {
-        let mut session = Session::new(None);
-        session.updated = 1;
-        session.messages = (1..=turns)
-            .map(|n| bridge::Message::plain(n, format!("Message {n}. {}", "It carries enough words to take a few lines in the transcript. ".repeat(4))))
-            .collect();
-        session
-    }
-
-    #[cfg(feature = "live")]
-    pub fn session_id(session: &Session) -> Uuid {
-        session.id
-    }
-
-    /// Smoke checks: put `text` in the composer as typing would.
-    pub fn set_draft_for_smoke(&self, text: &str) {
-        self.host.shared("chat.composer.text", "").set(zgx_script::Value::from(text));
-    }
-
-    pub fn new(
-        cx: &WindowContext,
-        runtime: tokio::runtime::Handle,
-        path: PathBuf,
-    ) -> Result<Self, String> {
+impl Panel {
+    fn new(chats: Chats, slot: SlotId) -> Self {
         static UI: zgx_script::Bundle = zgx_script::include_bundle!("tod-chat");
+        let runtime = chats.0.runtime.clone();
         let host = Rc::new(
-            ScriptHost::bundled(&cx.ui.runtime, &UI, "panel.luau")
-                .storage(path.join("panel-state"))
+            ScriptHost::bundled(&runtime, &UI, "panel.luau")
+                .storage(chats.0.path.join("panel-state"))
                 .large_heap_goal(150),
         );
-        host.window_size(cx.viewport.clone());
+        host.window_size(chats.0.viewport.clone());
         host.shared("platform", std::env::consts::OS);
+        host.shared("tod.chat.slot", f64::from(slot));
         stubs::install(&host);
-        let updated = cx.ui.signal(0);
-        let bridge = bridge::install(
-            &host,
-            cx.tasks.clone(),
-            runtime,
-            path.clone(),
-            updated.clone(),
-        );
         // A text box of the chat's asks for its scrollbar as it mounts
         // (chat/ds/text_scrollbar.luau).
         let root: Rc<RefCell<Option<NodeHandle>>> = Rc::default();
-        let (shares, within, tasks) = (Rc::downgrade(&host), root.clone(), cx.tasks.clone());
+        let (shares, within, tasks) = (Rc::downgrade(&host), root.clone(), chats.0.tasks.clone());
         host.action("text_box.follow", move |id| {
-            let zgx_script::Value::Str(id) = id else { return };
+            let Value::Str(id) = id else { return };
             let (shares, within) = (shares.clone(), within.clone());
             // Once what is mounting is all there.
             tasks.spawn(async move {
@@ -274,52 +405,415 @@ impl Slot {
                 }
             });
         });
-        host.reload()?;
-        Ok(Self {
+        let mut panel = Self {
             root,
+            chats,
+            slot,
             host,
-            bridge,
-            path,
-            placement: cx.ui.signal(None),
-            visible: cx.ui.signal(false),
-            expanded: cx.ui.signal(false),
-            problem: cx.ui.signal(String::new()),
-            updated,
-            scroll: cx.ui.signal(0.),
-            runtime: cx.ui.runtime.clone(),
-            tasks: cx.tasks.clone(),
-            focus_count: Default::default(),
-            improve: Default::default(),
-            improving: cx.ui.signal(false),
-            improve_text: cx.ui.signal(String::new()),
-            improve_notice: cx.ui.signal(String::new()),
-            #[cfg(feature = "live")]
-            previous: Default::default(),
-        })
+            broken: None,
+            shown: runtime.signal(None),
+            reading: Rc::default(),
+            expanded: runtime.signal(false),
+            scroll: runtime.signal(0.),
+            focus_count: Rc::default(),
+            improving: runtime.signal(false),
+            improve_text: runtime.signal(String::new()),
+            improve_notice: runtime.signal(String::new()),
+        };
+        panel.publish();
+        panel.answer_page();
+        panel.broken = panel.host.reload().err();
+        panel
     }
 
-    /// Whether the conversation's panel has the keyboard: the composer takes
-    /// it only then.
-    pub fn set_has_keys(&self, has: bool) {
+    /// The page's calls.
+    fn answer_page(&self) {
+        // Weak: the host holds these, and the panel holds the host.
+        let handle = PanelHandle { chats: Rc::downgrade(&self.chats.0), slot: self.slot };
+        for name in ["chat.open", "chat.catalog", "chat.catalog_on"] {
+            let handle = handle.clone();
+            self.host.action(name, move |_| {
+                if let Some(panel) = handle.panel() {
+                    panel.publish();
+                }
+            });
+        }
+        self.host.async_action("chat.invocations", |_| async { Ok(page::value(json!({ "state": "ready", "rows": [] }))) });
+        self.host.async_action("chat.refs", |_| async { Ok(page::value(json!([]))) });
+        let send = handle.clone();
+        self.host.async_action("chat.send", move |request| {
+            let panel = send.panel();
+            async move {
+                let request = page::args(&request);
+                let text = request["text"].as_str().unwrap_or_default().trim().to_string();
+                if text.is_empty() {
+                    return Err("Enter a message first.".into());
+                }
+                if request["attachments"].as_array().is_some_and(|items| !items.is_empty()) {
+                    return Err("This chat only sends text messages.".into());
+                }
+                let panel = panel.ok_or("This conversation's panel is closed.")?;
+                panel.send(request["session"].as_str(), request["message_id"].as_str(), text).await?;
+                Ok(Value::Nil)
+            }
+        });
+        let stop = handle.clone();
+        self.host.async_action("chat.interrupt", move |request| {
+            let panel = stop.panel();
+            async move {
+                let panel = panel.ok_or("This conversation's panel is closed.")?;
+                let id = panel.accepts(page::args(&request).as_str())?;
+                panel.chats.0.source.stop(id).await?;
+                Ok(Value::Nil)
+            }
+        });
+        let respond = handle;
+        self.host.async_action("chat.respond", move |request| {
+            let panel = respond.panel();
+            async move {
+                let request = page::args(&request);
+                let panel = panel.ok_or("This conversation's panel is closed.")?;
+                let id = panel.accepts(request["id"].as_str())?;
+                let ask = panel
+                    .shown
+                    .with_untracked(|shown| shown.as_ref()?.live.as_ref()?.permission.clone())
+                    .filter(|ask| request["request"] == json!(ask.run))
+                    .ok_or("That request was already answered.")?;
+                let option = page::option(&ask, request["decision"].as_str().unwrap_or_default())?;
+                panel.chats.0.source.respond(id, ask.run, option).await?;
+                Ok(Value::Nil)
+            }
+        });
+        // The agent and its settings are picked above the page.
+        self.host.async_action("chat.configure", |_| async { Ok(Value::Nil) });
+        for name in ["chat.queue", "chat.warm", "chat.retry"] {
+            self.host.async_action(name, move |_| async move { Err(format!("{name} is unavailable in this panel")) });
+        }
+    }
+
+    /// The open conversation, when `session` (the page's) is still it.
+    fn accepts(&self, session: Option<&str>) -> Result<Uuid, String> {
+        let id = self.shown.with_untracked(|shown| shown.as_ref()?.id).ok_or("No conversation is open.")?;
+        match session {
+            Some(session) if session != id.to_string() => Err("Another conversation was opened here. Try again.".into()),
+            _ => Ok(id),
+        }
+    }
+
+    async fn send(&self, session: Option<&str>, message: Option<&str>, text: String) -> Result<(), String> {
+        let id = self.accepts(session)?;
+        if let Some(why) = self.chats.0.source.closed() {
+            return Err(why);
+        }
+        let mut send = None;
+        self.shown.update(|shown| {
+            let Some(shown) = shown else { return };
+            if shown.running() {
+                return;
+            }
+            shown.error = None;
+            send = Some(Send {
+                conversation: id,
+                focus: Focus::Node(shown.ask.about.node),
+                text: text.clone(),
+                launch: shown.chosen(),
+                request: shown.ask.about.request,
+            });
+            shown.sending = Some(Sending {
+                row: page::Sending {
+                    id: message.map_or_else(|| Uuid::new_v4().to_string(), str::to_string),
+                    text,
+                    at: chrono::Utc::now().timestamp_millis(),
+                },
+                after: shown.last_seq(),
+            });
+        });
+        let send = send.ok_or("The agent is still replying here. Stop it or wait, or start a new conversation.")?;
+        self.publish();
+        let result = self.chats.0.source.send(send).await;
+        if result.is_err() {
+            // The page keeps the words: the message was not sent.
+            self.shown.update(|shown| {
+                if let Some(shown) = shown.as_mut().filter(|shown| shown.id == Some(id)) {
+                    shown.sending = None;
+                }
+            });
+            self.publish();
+        }
+        result
+    }
+
+    /// The conversation shown, if any.
+    pub fn conversation(&self) -> Option<Uuid> {
+        self.shown.with_untracked(|shown| shown.as_ref()?.id)
+    }
+
+    /// Smoke checks: whether the next message runs on `platform`.
+    pub fn runs_on(&self, platform: tod_agent::AgentPlatform) -> bool {
+        self.shown.with_untracked(|shown| shown.as_ref().and_then(Shown::launch).is_some_and(|launch| launch.platform == platform))
+    }
+
+    /// Smoke checks: whether the item's conversations are listed.
+    pub fn lists_conversations(&self) -> bool {
+        self.expanded.with_untracked(|expanded| *expanded)
+    }
+
+    /// Whether the panel has the keyboard: the composer takes it only then.
+    fn set_has_keys(&self, has: bool) {
+        self.host.shared("tod.chat.has_keys", true).set(Value::Bool(has));
+    }
+
+    /// Show the conversation `ask` names. What the panel showed runs on.
+    pub fn open(&self, ask: Ask) {
+        let id = ask.conversation.or_else(|| self.chats.0.last.borrow().get(&ask.about).copied());
+        let same = self.shown.with_untracked(|shown| {
+            shown.as_ref().is_some_and(|shown| shown.ask.about == ask.about && (ask.conversation.is_none() || shown.id == id))
+        });
+        if same {
+            let turn = ask.turn;
+            self.shown.update(|shown| {
+                if let Some(shown) = shown {
+                    shown.ask = ask;
+                }
+            });
+            self.focus_turn(turn);
+        } else {
+            self.expanded.set(false);
+            self.show(Shown::new(ask, id));
+        }
+        self.refresh();
+    }
+
+    /// Start another conversation about the same thing. No agent starts until
+    /// its first message.
+    fn start_new(&self) {
+        let next = self.shown.with_untracked(|shown| {
+            let shown = shown.as_ref().filter(|shown| shown.has_messages())?;
+            let mut next = Shown::new(Ask { conversation: None, turn: None, note: None, ..shown.ask.clone() }, Some(Uuid::new_v4()));
+            next.page = shown.page.clone().map(|page| Page { chat: None, id: next.id, ..page });
+            Some(next)
+        });
+        if let Some(next) = next {
+            self.expanded.set(false);
+            self.show(next);
+            self.refresh();
+        }
+    }
+
+    /// Show `page` as it stands: any transcript, wherever it was read from.
+    pub fn show_page(&self, ask: Ask, page: Page) {
+        let turn = ask.turn;
+        let mut shown = Shown::new(ask, page.id);
+        shown.page = Some(page);
+        self.show(shown);
+        self.focus_turn(turn);
+    }
+
+    fn switch_to(&self, id: Uuid) {
+        let next = self.shown.with_untracked(|shown| {
+            let shown = shown.as_ref()?;
+            Some(Shown::new(Ask { conversation: None, turn: None, note: None, ..shown.ask.clone() }, Some(id)))
+        });
+        if let Some(next) = next {
+            self.show(next);
+            self.refresh();
+        }
+    }
+
+    fn show(&self, mut next: Shown) {
+        if let Some(id) = next.id {
+            self.chats.0.last.borrow_mut().insert(next.ask.about, id);
+            next.set_live(self.chats.0.live.with_untracked(|live| live.get(&id).cloned()));
+        }
+        self.improving.set(false);
+        self.improve_notice.set(String::new());
+        self.shown.set(Some(next));
+        self.publish();
+    }
+
+    /// Read what is shown again.
+    pub(crate) fn refresh(&self) {
+        if self.shown.with_untracked(Option::is_none) || !self.reading.start() {
+            return;
+        }
+        let panel = self.clone();
+        self.chats.0.tasks.spawn(async move {
+            loop {
+                let Some((about, id)) = panel.shown.with_untracked(|shown| shown.as_ref().map(|shown| (shown.ask.about, shown.id))) else {
+                    panel.reading.running.set(false);
+                    panel.reading.again.set(false);
+                    return;
+                };
+                let live: Vec<Live> = panel.chats.0.live.with_untracked(|live| live.values().cloned().collect());
+                let result = panel.chats.0.source.page(about, id, live.clone()).await;
+                panel.arrived(about, id, &live, result);
+                if !panel.reading.more() {
+                    return;
+                }
+            }
+        });
+    }
+
+    fn arrived(&self, about: About, id: Option<Uuid>, read_with: &[Live], result: Result<Page, String>) {
+        let current = self.shown.with_untracked(|shown| shown.as_ref().is_some_and(|shown| shown.ask.about == about && shown.id == id));
+        if !current {
+            self.reading.again.set(true);
+            return;
+        }
+        let page = match result {
+            Ok(page) => page,
+            Err(error) => {
+                self.shown.update(|shown| {
+                    if let Some(shown) = shown {
+                        shown.error = Some(error);
+                    }
+                });
+                self.publish();
+                return;
+            }
+        };
+        let id = id.or(page.id).unwrap_or_else(Uuid::new_v4);
+        let now = self.chats.0.live.with_untracked(|live| live.get(&id).cloned());
+        let was_running = read_with.iter().any(|live| live.conversation == id && live.running);
+        if was_running && now.as_ref().is_some_and(|live| !live.running) {
+            // It ended while this was read: only the next read has its reply.
+            self.reading.again.set(true);
+            return;
+        }
+        let mut first_turn = None;
+        self.shown.update(|shown| {
+            let Some(shown) = shown else { return };
+            if shown.page.is_none() {
+                first_turn = shown.ask.turn;
+            }
+            shown.error = None;
+            shown.id = Some(id);
+            // One the lifecycle runs says itself what it is doing.
+            let live = now.or_else(|| page.chat.as_ref().and_then(|chat| chat.live.clone()));
+            shown.page = Some(page);
+            shown.set_live(live);
+            let stored = shown.sending.as_ref().and_then(|sending| {
+                shown.chat()?.turns.iter().find(|turn| turn.role == TurnRole::User && turn.seq > sending.after).map(|turn| turn.seq)
+            });
+            if let Some(seq) = stored
+                && let Some(sending) = shown.sending.take()
+            {
+                shown.sent.insert(seq, sending.row.id);
+            }
+        });
+        self.chats.0.last.borrow_mut().insert(about, id);
+        self.publish();
+        self.focus_turn(first_turn);
+        self.tell_seen();
+    }
+
+    /// What a running conversation did, when it is the one shown.
+    fn take(&self, news: &HashMap<Uuid, Live>) {
+        let Some(id) = self.shown.with_untracked(|shown| shown.as_ref()?.id) else { return };
+        let Some(live) = news.get(&id) else { return };
+        if live.running {
+            self.shown.update(|shown| {
+                if let Some(shown) = shown {
+                    shown.set_live(Some(live.clone()));
+                }
+            });
+            self.publish();
+        } else {
+            // Its reply is in the store now; the one on screen stays until it is read.
+            self.refresh();
+        }
+    }
+
+    /// Give the page what is shown.
+    fn publish(&self) {
+        let closed = self.chats.0.source.closed();
+        let (session, messages, writable, active, title) = self.shown.with_untracked(|shown| {
+            let Some(shown) = shown else { return (Value::Nil, json!([]), false, String::new(), String::new()) };
+            let Some(id) = shown.id else { return (Value::Nil, json!([]), false, String::new(), String::new()) };
+            let title = shown.page.as_ref().map_or_else(String::new, |page| page.title.clone());
+            let session = match shown.launch() {
+                None => json!({ "id": id, "state": "loading" }),
+                Some(launch) => {
+                    let notice = shown
+                        .error
+                        .clone()
+                        .or_else(|| shown.chat()?.error.clone())
+                        .or_else(|| if shown.chat().is_none() { shown.live.as_ref()?.error.clone() } else { None });
+                    page::session(id, &title, &launch, shown.live.as_ref(), notice.as_deref())
+                }
+            };
+            let messages = page::messages(
+                shown.chat(),
+                shown.live.as_ref(),
+                shown.sending.as_ref().map(|sending| &sending.row),
+                |seq| shown.sent.get(&seq).cloned(),
+            );
+            let writable = closed.is_none() && shown.page.is_some() && shown.chat().is_none_or(tod_core::chat::Chat::writable);
+            (page::value(session), messages, writable, id.to_string(), title)
+        });
+        let set = |name: &str, value: Value| {
+            self.host.shared(name, Value::Nil).set(value);
+        };
+        set("chat.catalog", page::value(self.chats.0.overview.with_untracked(|overview| page::catalog(&overview.providers))));
+        set("chat.session", session);
+        set("chat.messages", page::value(messages));
+        set("tod.chat.writable", Value::Bool(writable));
+        set("app.cwd", Value::from(""));
+        set("tod.chat.title", Value::from(title.as_str()));
+        set("tod.chat.active", Value::from(active.as_str()));
+    }
+
+    /// Ask the transcript to scroll to message `turn`; it clears the ask when it has.
+    fn focus_turn(&self, turn: Option<i64>) {
+        let Some(turn) = turn.filter(|turn| *turn >= 1) else { return };
+        self.focus_count.set(self.focus_count.get() + 1);
         self.host
-            .shared("tod.chat.has_keys", true)
-            .set(zgx_script::Value::Bool(has));
+            .shared("tod.chat.focus", Value::Nil)
+            .set(page::value(json!({ "n": self.focus_count.get(), "row": turn })));
     }
 
-    /// Where the chat's agent sessions are recorded.
-    pub fn set_recorder(&self, recorder: RecordSession) {
-        self.bridge.set_recorder(recorder);
+    /// Record that the finished turns were seen: the panel is on screen in the
+    /// window in front.
+    fn tell_seen(&self) {
+        if self.chats.0.source.closed().is_some()
+            || !self.chats.0.active.with_untracked(|active| *active)
+            || !self.chats.is_on_screen(self.slot)
+        {
+            return;
+        }
+        let mut seen = None;
+        self.shown.update(|shown| {
+            let Some(shown) = shown else { return };
+            let (Some(id), Some(page)) = (shown.id, &shown.page) else { return };
+            let unread = page.entries.iter().any(|entry| entry.id == id && entry.mark == Some(Mark::Unread));
+            let seq = shown.last_seq();
+            if unread && !shown.running() && seq > shown.told {
+                shown.told = seq;
+                seen = Some((id, seq));
+            }
+        });
+        let Some((id, seq)) = seen else { return };
+        let panel = self.clone();
+        self.chats.0.tasks.spawn(async move {
+            if let Err(error) = panel.chats.0.source.seen(id, seq).await {
+                panel.chats.0.problem.set(error);
+            }
+        });
     }
 
-    /// What Improve this does with a lesson written in the conversation.
-    pub fn set_improve(&self, improve: ChatImprove) {
-        *self.improve.borrow_mut() = Some(improve);
+    fn pick(&self, launch: Option<AgentLaunchOptions>) {
+        self.shown.update(|shown| {
+            if let Some(shown) = shown {
+                shown.pick = Some(launch);
+            }
+        });
+        self.publish();
     }
 
     /// Record the lesson in the box under the title, about the conversation's
-    /// item, with the session and the message it was written at.
-    fn save_lesson(&self, placement: &Placement) {
-        let Some(improve) = self.improve.borrow().clone() else {
+    /// item, with the conversation and the message it was written at.
+    fn save_lesson(&self) {
+        let Some(improve) = self.chats.0.improve.borrow().clone() else {
             self.improve_notice.set("Recording lessons is not available here.".into());
             return;
         };
@@ -328,211 +822,89 @@ impl Slot {
             self.improve_notice.set("Write what should be different first.".into());
             return;
         }
-        let (turn, excerpt) = self.bridge.capture_point();
-        let capture = crate::collection::improve::Capture {
-            item: placement.context.key.clone(),
+        let Some((node, id, turn, excerpt)) = self.shown.with_untracked(|shown| {
+            let shown = shown.as_ref()?;
+            let turns = shown.chat().map_or(&[][..], |chat| &chat.turns);
+            let excerpt = turns.iter().rev().find(|turn| turn.role == TurnRole::Agent).map(|turn| turn.body.clone());
+            Some((shown.ask.about.node.to_string(), shown.id?, turns.len(), excerpt.unwrap_or_default()))
+        }) else {
+            return;
+        };
+        let pending = improve(crate::collection::improve::Capture {
+            item: node.clone(),
             text: words,
             surface: "chat".into(),
-            key: placement.context.key.clone(),
-            session: placement.session.to_string(),
+            key: node,
+            session: id.to_string(),
             turn: Some(turn as i64),
             excerpt: excerpt.chars().take(400).collect(),
-        };
+        });
         self.improve_notice.set("Recording the lesson…".into());
-        let pending = improve(capture);
-        let slot = self.clone();
-        self.tasks.spawn(async move {
+        let panel = self.clone();
+        self.chats.0.tasks.spawn(async move {
             match pending.await {
                 Ok(_) => {
-                    slot.improve_text.set(String::new());
-                    slot.improving.set(false);
-                    slot.improve_notice.set("Lesson recorded. Find it under Lessons, with this message as its evidence.".into());
+                    panel.improve_text.set(String::new());
+                    panel.improving.set(false);
+                    panel.improve_notice.set("Lesson recorded. Find it under Lessons, with this message as its evidence.".into());
                 }
                 Err(error) => {
-                    slot.improve_notice.set(error);
+                    panel.improve_notice.set(error);
                 }
             }
         });
     }
+}
 
-    pub fn can_open(&self, key: &str) -> bool {
-        if self.bridge.running()
-            && self.placement.with(|placement| {
-                placement
-                    .as_ref()
-                    .is_some_and(|item| item.context.key != key)
+/// What the page's calls hold of their panel.
+#[derive(Clone)]
+struct PanelHandle {
+    chats: std::rc::Weak<Inner>,
+    slot: SlotId,
+}
+
+impl PanelHandle {
+    fn panel(&self) -> Option<Panel> {
+        self.chats.upgrade()?.panels.borrow().get(&self.slot).cloned()
+    }
+}
+
+/// What the panel's own parts read of the open conversation.
+#[derive(Clone, PartialEq)]
+struct Head {
+    title: String,
+    question: Option<String>,
+    note: Option<String>,
+    closed: Option<String>,
+    foreign: bool,
+}
+
+impl Panel {
+    /// `read` of the open conversation; it follows it.
+    fn head(&self) -> Option<Head> {
+        self.shown.with(|shown| {
+            let shown = shown.as_ref()?;
+            let page = shown.page.as_ref();
+            Some(Head {
+                title: page.map_or_else(String::new, |page| page.title.clone()),
+                question: page.and_then(|page| page.question.clone()),
+                note: shown.ask.note.clone(),
+                closed: self.chats.0.source.closed(),
+                foreign: shown.chat().is_some_and(|chat| !chat.writable()),
             })
-        {
-            self.visible.set(true);
-            self.problem
-                .set("Stop the current turn or let it finish before opening another item.".into());
-            return false;
-        }
-        true
-    }
-
-    pub fn open(&self, mut context: Context, #[cfg(feature = "live")] previous: Vec<Session>) {
-        if !self.can_open(&context.key) {
-            return;
-        }
-        if context.cwd.is_none() && !context.read_only {
-            let working = folder(&self.path.join("work"), &context.key);
-            match fs::create_dir_all(&working).and_then(|()| working.canonicalize()) {
-                Ok(path) => context.cwd = Some(path),
-                Err(error) => {
-                    context.note = Some(format!(
-                        "Could not create a chat working directory. {error}"
-                    ));
-                }
-            }
-        }
-        #[cfg(feature = "live")]
-        self.previous.replace(previous);
-        self.visible.set(true);
-        if self.placement.with(|placement| {
-            placement
-                .as_ref()
-                .is_some_and(|item| item.context == context)
-        }) {
-            self.ask_focus(context.focus_turn);
-            self.updated.update(|revision| *revision += 1);
-            return;
-        }
-        self.expanded.set(false);
-        self.scroll.set(0.);
-        let initial = match history(&self.path, &context.key) {
-            Ok(sessions) => {
-                let wanted = context.session.and_then(|id| sessions.iter().find(|session| session.id == id).cloned());
-                wanted
-                    .or_else(|| sessions.into_iter().next())
-                    .unwrap_or_else(|| Session::new(context.preferred_harness))
-            }
-            Err(error) => {
-                let session = Session::new(context.preferred_harness);
-                self.select(context, session, false);
-                self.problem
-                    .set(format!("Could not read chat history. {error}"));
-                return;
-            }
-        };
-        #[cfg(feature = "live")]
-        if let Some(id) = context.session
-            && let Some(wanted) = self.previous.borrow().iter().find(|session| session.id == id).cloned()
-        {
-            self.select(context, wanted, true);
-            return;
-        }
-        #[cfg(feature = "live")]
-        if initial.updated == 0 && !context.decision_discussion {
-            let previous = self.previous.borrow().first().cloned();
-            if let Some(previous) = previous {
-                self.select(context, previous, true);
-                return;
-            }
-        }
-        self.select(context, initial, false);
-    }
-
-    fn select(&self, context: Context, session: Session, archived: bool) {
-        if self.bridge.running() {
-            self.problem
-                .set("Stop the current turn or let it finish before switching sessions.".into());
-            return;
-        }
-        self.problem.set(String::new());
-        let id = session.id;
-        self.host
-            .shared("tod.chat.writable", false)
-            .set(zgx_script::Value::Bool(!archived && !context.read_only && context.cwd.is_some()));
-        let mut launch = context.clone();
-        if archived || context.read_only {
-            launch.cwd = None;
-        }
-        self.bridge.select(launch, session);
-        let focus = context.focus_turn;
-        self.placement.set(Some(Placement {
-            context,
-            session: id,
-            archived,
-        }));
-        self.ask_focus(focus);
-    }
-
-    /// Ask the transcript to scroll to message `turn` (1-based); the
-    /// transcript clears the ask when it has.
-    fn ask_focus(&self, turn: Option<i64>) {
-        let Some(turn) = turn.filter(|turn| *turn >= 1) else { return };
-        let count = self.focus_count.get() + 1;
-        self.focus_count.set(count);
-        self.host
-            .shared("tod.chat.focus", zgx_script::Value::Nil)
-            .set(bridge::value(serde_json::json!({ "n": count, "row": turn })));
-    }
-
-    fn sessions(&self, key: &str) -> io::Result<Vec<(Uuid, String, bool)>> {
-        let result: Vec<_> = history(&self.path, key)?
-            .into_iter()
-            .map(|session| (session.id, session.title(), false))
-            .collect();
-        #[cfg(feature = "live")]
-        let result = result
-            .into_iter()
-            .chain(
-                self.previous
-                    .borrow()
-                    .iter()
-                    .map(|session| (session.id, session.title(), true)),
-            )
-            .collect();
-        Ok(result)
-    }
-
-    fn restore(&self, context: Context, id: Uuid, archived: bool) {
-        if archived {
-            #[cfg(feature = "live")]
-            {
-                let session = self
-                    .previous
-                    .borrow()
-                    .iter()
-                    .find(|session| session.id == id)
-                    .cloned();
-                if let Some(session) = session {
-                    self.select(context, session, true);
-                }
-            }
-            return;
-        }
-        match history(&self.path, &context.key) {
-            Ok(sessions) => match sessions.into_iter().find(|session| session.id == id) {
-                Some(session) => self.select(context, session, false),
-                None => {
-                    self.problem
-                        .set("That saved chat is no longer available.".into());
-                }
-            },
-            Err(error) => {
-                self.problem
-                    .set(format!("Could not read chat history. {error}"));
-            }
-        }
-    }
-
-    /// Whether a conversation is open, for the shell to reveal its panel.
-    pub fn visible_signal(&self) -> Signal<bool> {
-        self.visible.clone()
+        })
     }
 
     pub fn view(&self) -> View {
-        let slot = self.clone();
-        let root = self.root.clone();
-        let visible = self.visible.clone();
-        let placement = self.placement.clone();
-        let body = self.clone();
-        let message = self.problem.clone();
-        let empty = self.visible.clone();
+        if let Some(error) = &self.broken {
+            return text(format!("The conversation could not be shown. {error}")).p(12.).text_wrap(true).selectable(true);
+        }
+        let (visible, empty, open) = (self.shown.clone(), self.shown.clone(), self.clone());
+        let read = self.clone();
+        let (problem, root) = (self.chats.0.problem.clone(), self.root.clone());
+        let shown_when = |shown: bool| if shown { Styles::new() } else { Styles::new().hidden() };
         let chat = column()
-            .id("chat-slot")
+            .id(self.id("chat-slot"))
             .on_mount(move |node| {
                 root.replace(Some(node));
             })
@@ -542,84 +914,73 @@ impl Slot {
             .gap(6.)
             .rounded(7.)
             .bg(zgx::theme::tok::SURFACE_BASE)
-            .reactive_style(move || {
-                if visible.get() {
-                    Styles::new()
-                } else {
-                    Styles::new().hidden()
-                }
-            })
+            .reactive_style(move || shown_when(visible.with(Option::is_some)))
+            .child(switch_or_none(move || read.head(), move |head, _| head.map(|head| open.header(head))))
             .child(switch_or_none(
-                move || placement.get(),
-                move |placement, _| placement.map(|placement| slot.header(placement)),
+                move || problem.get(),
+                |problem, _| (!problem.is_empty()).then(|| text(problem).px(10.).text_size(12.).text_wrap(true).selectable(true)),
             ))
-            .child(switch(
-                move || message.get(),
-                |message, _| {
-                    if message.is_empty() {
-                        div()
-                    } else {
-                        text(message).px(10.).text_wrap(true)
-                    }
-                },
-            ))
-            .child(overlay().w_full().grow().min_h(0.).child(body.host.view()));
+            .child(overlay().w_full().grow().min_h(0.).child(self.host.view()));
         // Until a conversation is opened the slot says how to start one.
         overlay()
             .w_full()
             .h_full()
             .child(
                 column()
-                    .id("chat-empty")
+                    .id(self.id("chat-empty"))
                     .w_full()
                     .h_full()
                     .p(16.)
                     .gap(6.)
                     .items_center()
                     .justify_center()
-                    .reactive_style(move || if empty.get() { Styles::new().hidden() } else { Styles::new() })
+                    .reactive_style(move || shown_when(empty.with(Option::is_none)))
                     .child(text("No conversation open").text_size(20.).font_weight(600))
                     .child(
-                        text(if {
-                            #[cfg(feature = "live")]
-                            let read_only = crate::live::read_only();
-                            #[cfg(not(feature = "live"))]
-                            let read_only = false;
-                            read_only
-                        } {
+                        text(if self.chats.0.source.closed().is_some() {
                             "This window is read-only: select a task to read its conversation."
                         } else {
                             "Choose Chat with an agent about this in a task's actions (⇧Enter in Search), or Discuss (D) on a blocker."
                         })
-                            .text_size(12.)
-                            .text_wrap(true)
-                            .text_align(zgx::text_layout::TextAlign::Center)
-                            .text_color(zgx::theme::tok::TEXT_SECONDARY),
+                        .text_size(12.)
+                        .text_wrap(true)
+                        .text_align(zgx::text_layout::TextAlign::Center)
+                        .text_color(zgx::theme::tok::TEXT_SECONDARY),
                     ),
             )
             .child(chat)
     }
 
-    /// The conversation slot's title bar (`ChatIcon`, `Window`): the
-    /// conversation's name, then its past sessions, a new one, and close.
+    /// `name`, for this slot's own part.
+    pub(crate) fn id(&self, name: &str) -> String {
+        format!("{name}-{}", self.slot)
+    }
+
+    /// The slot's title bar (`ChatIcon`, `Window`): the conversation's name,
+    /// then the item's conversations, a new one, and close.
     pub fn title_view(&self) -> View {
-        let read = self.clone();
-        let chat = self.clone();
+        let (read, panel) = (self.clone(), self.clone());
         switch(
-            move || (read.visible.get(), read.placement.get()),
-            move |(visible, placement), _| {
-                let (true, Some(placement)) = (visible, placement) else {
+            move || read.head().map(|head| head.closed.is_some()),
+            move |closed, _| {
+                let Some(closed) = closed else {
                     return text("Conversation").text_size(13.).text_color(zgx::theme::tok::TEXT_SECONDARY);
                 };
-                // The title follows the conversation; the buttons beside it stay.
-                let (said, updated, about) = (chat.bridge.clone(), chat.updated.clone(), placement.context.title.clone());
+                let shown = panel.shown.clone();
                 let title = move || {
-                    updated.get();
-                    if said.has_messages() { about.clone() } else { "New conversation".into() }
+                    shown.with(|shown| {
+                        let Some(shown) = shown else { return String::new() };
+                        let title = shown.page.as_ref().map_or("", |page| page.title.as_str());
+                        match (shown.has_messages(), shown.ask.about.request) {
+                            (true, Some(_)) => format!("Discuss · {title}"),
+                            (true, None) => title.to_string(),
+                            (false, _) => "New conversation".into(),
+                        }
+                    })
                 };
-                let icon_button = |id: &str, icon: &'static str, label: &str| {
-                    button()
-                        .id(id.to_string())
+                let icon_button = |id: &str, icon: &'static str, label: &str, open: Option<Signal<bool>>, click: Box<dyn Fn()>| {
+                    let control = button()
+                        .id(panel.id(id))
                         .accessible_label(label.to_string())
                         .w(24.)
                         .h(24.)
@@ -629,14 +990,16 @@ impl Slot {
                         .bg(rgba(0))
                         .hover(|style| style.bg(zgx::theme::tok::HOVER))
                         .text_color(zgx::theme::tok::TEXT_SECONDARY)
-                        .child(crate::icons::icon(icon, 14.))
-                        .tooltip(zgx::compose::Tooltip::from(label.to_string()))
+                        .child(crate::icons::icon(icon, 14.));
+                    let control = match open {
+                        Some(open) => control.expanded_when(move || open.get()),
+                        None => control,
+                    };
+                    // Last: it wraps the button, and a wrapper takes no click.
+                    control.on_click(move || click()).tooltip(zgx::compose::Tooltip::from(label.to_string()))
                 };
-                let toggle = chat.expanded.clone();
-                let close = chat.visible.clone();
-                let create = chat.clone();
-                let context = placement.context.clone();
-                let expanded = chat.expanded.clone();
+                let (toggle, expanded) = (panel.expanded.clone(), panel.expanded.clone());
+                let (create, close) = (panel.clone(), panel.clone());
                 row()
                     .w_full()
                     .min_w(0.)
@@ -650,40 +1013,42 @@ impl Slot {
                             .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
                     )
                     .child(
-                        icon_button("chat-sessions", "clock-circle", "Past conversations")
-                            .expanded_when(move || expanded.get())
-                            .on_click(move || {
+                        icon_button(
+                            "chat-sessions",
+                            "clock-circle",
+                            "This item's conversations",
+                            Some(expanded),
+                            Box::new(move || {
                                 toggle.update(|value| *value = !*value);
                             }),
+                        ),
                     )
-                    .children(chat.improve.borrow().is_some().then(|| {
-                        let improving = chat.improving.clone();
-                        icon_button("chat-improve", "lightbulb-minimalistic", "Improve this").on_click(move || {
+                    .children(panel.chats.0.improve.borrow().is_some().then(|| {
+                        let improving = panel.improving.clone();
+                        let click = move || {
                             improving.update(|value| *value = !*value);
-                        })
+                        };
+                        icon_button("chat-improve", "lightbulb-minimalistic", "Improve this", None, Box::new(click))
                     }))
-                    .children(placement.context.cwd.is_some().then(|| {
-                        icon_button("chat-new", "chat-add", "New conversation").on_click(move || {
-                            create.select(context.clone(), Session::new(context.preferred_harness), false);
-                        })
+                    .children((!closed).then(|| {
+                        icon_button("chat-new", "chat-add", "New conversation", None, Box::new(move || create.start_new()))
                     }))
-                    .child(icon_button("chat-close", "close", "Close").on_click(move || {
-                        close.set(false);
-                    }))
+                    .child(icon_button("chat-close", "close", "Close", None, Box::new(move || {
+                        close.shown.set(None);
+                        close.publish();
+                    })))
             },
         )
     }
 
-    /// Under the title: what the conversation is about, its notes, and the
-    /// past sessions when asked for. A conversation with nothing said yet
-    /// says what the agent can do (`Conversation` panel's empty state).
-    fn header(&self, placement: Placement) -> View {
-        let expanded = self.expanded.clone();
-        let list = self.clone();
-        let empty = self.clone();
-        let title = placement.context.title.clone();
-        let heading = title.clone();
-        let placement_for_improve = placement.clone();
+    /// Under the title: what the conversation is about, what it runs on, its
+    /// notes, and the item's conversations when asked for. One with nothing
+    /// said yet says what the agent can do (`Conversation`'s empty state).
+    fn header(&self, head: Head) -> View {
+        let quiet = |words: String| text(words).text_size(12.).text_wrap(true).selectable(true).text_color(zgx::theme::tok::TEXT_SECONDARY);
+        let (expanded, list) = (self.expanded.clone(), self.clone());
+        let empty = self.shown.clone();
+        let heading = head.title.clone();
         column()
             .px(10.)
             .pt(8.)
@@ -696,39 +1061,26 @@ impl Slot {
                     .child(crate::icons::icon("info-circle", 13.))
                     .child(text("About").text_size(12.).text_color(zgx::theme::tok::TEXT_TERTIARY))
                     .child(
-                        text(title)
+                        text(head.title)
                             .min_w(0.)
                             .text_size(12.)
                             .text_color(zgx::theme::tok::ACCENT)
                             .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
                     ),
             )
-            .children(
-                placement
-                    .context
-                    .note
-                    .clone()
-                    .map(|notice| text(notice).text_size(12.).text_wrap(true).text_color(zgx::theme::tok::TEXT_SECONDARY)),
-            )
-            .children(
-                placement
-                    .archived
-                    .then(|| text("Saved TOD conversation · Read only").text_size(12.).text_wrap(true)),
-            )
+            .children(head.question.map(quiet))
+            .children(head.note.map(quiet))
+            .children(head.foreign.then(|| quiet("A session the task's own runner works in. It can be read here, not continued.".into())))
+            .children((!head.foreign && head.closed.is_none()).then(|| self.picker()))
+            .children(head.closed.map(quiet))
+            .child(self.neighbours())
+            .child(switch_or_none(move || expanded.get(), move |expanded, _| expanded.then(|| list.session_list())))
+            .child(self.improve_block())
             .child(switch_or_none(
-                move || expanded.get(),
-                move |expanded, _| expanded.then(|| list.session_list(&placement)),
-            ))
-            .child(self.improve_block(&placement_for_improve))
-            .child(switch_or_none(
-                move || {
-                    empty.updated.get();
-                    empty.bridge.has_messages()
-                },
-                move |has, _| {
-                    (!has).then(|| {
+                move || empty.with(|shown| shown.as_ref().is_some_and(|shown| shown.page.is_some() && !shown.has_messages())),
+                move |empty, _| {
+                    empty.then(|| {
                         column()
-                            .id("chat-ask-about")
                             .w_full()
                             .pt(40.)
                             .gap(8.)
@@ -754,16 +1106,39 @@ impl Slot {
             ))
     }
 
+    /// Says when other conversations about this item are working: they share
+    /// its files. Nothing is held back for it.
+    fn neighbours(&self) -> View {
+        let (shown, live) = (self.shown.clone(), self.chats.0.live.clone());
+        switch_or_none(
+            move || {
+                let (node, id) = shown.with(|shown| shown.as_ref().map(|shown| (shown.ask.about.node, shown.id))).unzip();
+                live.with(|live| {
+                    live.values()
+                        .filter(|live| live.running && live.focus.node_id() == node && Some(live.conversation) != id.flatten())
+                        .count()
+                })
+            },
+            |others, _| {
+                let words = match others {
+                    0 => return None,
+                    1 => "Another conversation is working on this item, in the same files.".to_string(),
+                    n => format!("{n} other conversations are working on this item, in the same files."),
+                };
+                Some(text(words).text_size(12.).text_wrap(true).text_color(zgx::theme::tok::TEXT_SECONDARY))
+            },
+        )
+    }
+
     /// Improve this: a short lesson editor under the title, that keeps the
     /// words and the message they were written at.
-    fn improve_block(&self, placement: &Placement) -> View {
+    fn improve_block(&self) -> View {
         let open = self.improving.clone();
         let notice = self.improve_notice.clone();
-        let slot = self.clone();
-        let placement = placement.clone();
+        let panel = self.clone();
         let editor = switch_or_none(
             move || open.get(),
-            move |open, _| open.then(|| slot.improve_editor(&placement)),
+            move |open, _| open.then(|| panel.improve_editor()),
         );
         column().w_full().gap(6.).child(editor).child(switch_or_none(
             move || notice.get(),
@@ -775,10 +1150,9 @@ impl Slot {
         ))
     }
 
-    fn improve_editor(&self, placement: &Placement) -> View {
+    fn improve_editor(&self) -> View {
         let save = self.clone();
         let cancel = self.clone();
-        let on_save = placement.clone();
         column()
             .w_full()
             .gap(6.)
@@ -813,7 +1187,7 @@ impl Slot {
                             .items_center()
                             .bg(zgx::theme::tok::BUTTON_BG)
                             .child(text("Save lesson").text_size(12.))
-                            .on_click(move || save.save_lesson(&on_save)),
+                            .on_click(move || save.save_lesson()),
                     )
                     .child(
                         button()
@@ -831,76 +1205,71 @@ impl Slot {
             )
     }
 
-    /// The past sessions: the viewport stays while the list is open, so a turn
-    /// landing changes its rows and leaves it where it was scrolled to.
-    fn session_list(&self, placement: &Placement) -> View {
-        let runtime = self.runtime.clone();
-        let held = runtime.signal(Vec::new());
-        let (read, key, updated, found) = (
-            self.clone(),
-            placement.context.key.clone(),
-            self.updated.clone(),
-            held.clone(),
-        );
-        let slot = self.clone();
-        let placement = placement.clone();
-        switch(
-            move || {
-                updated.get();
-                match read.sessions(&key) {
-                    Ok(items) if items.is_empty() => Some("No saved sessions yet.".to_string()),
-                    Ok(items) => {
-                        found.set(items);
-                        None
-                    }
-                    Err(error) => Some(format!("Could not read chat history. {error}")),
-                }
-            },
-            move |message, _| {
-                if let Some(message) = message {
-                    return text(message).text_wrap(true);
-                }
-                let held = held.clone();
-                let slot = slot.clone();
-                let (context, shown) = (placement.context.clone(), placement.session);
-                crate::list::scrolled(slot.scroll.clone())
-                    .id("chat-history")
-                    .max_h(160.)
-                    .child(
-                        crate::list::rows(
-                            &runtime,
-                            move || {
-                                held.with(|items| {
-                                    items
-                                        .iter()
-                                        .map(|(id, title, archived)| (*id, (title.clone(), *archived)))
-                                        .collect()
-                                })
-                            },
-                            move |id, (title, archived): (String, bool)| {
-                                let slot = slot.clone();
-                                let context = context.clone();
-                                let selected = id == shown;
-                                let label = if selected {
-                                    format!("✓  {title}")
-                                } else {
-                                    title
-                                };
-                                control(label)
-                                    .id(format!("chat-session-{id}"))
-                                    .w_full()
-                                    .on_click(move || {
-                                        if !selected {
-                                            slot.restore(context.clone(), id, archived);
-                                        }
-                                    })
-                            },
-                        )
-                        .flex_col()
+    /// The item's conversations, each with its bubble. The viewport stays
+    /// while the list is open, so a turn landing leaves it where it was.
+    fn session_list(&self) -> View {
+        let (read, live, panel) = (self.shown.clone(), self.chats.0.live.clone(), self.clone());
+        let rows = move || {
+            let entries = read.with(|shown| {
+                let Some(shown) = shown else { return Vec::new() };
+                let entries = shown.page.as_ref().map_or(&[][..], |page| &page.entries);
+                entries.iter().map(|entry| (entry.id, entry.title.clone(), entry.mark, Some(entry.id) == shown.id)).collect::<Vec<_>>()
+            });
+            live.with(|live| {
+                entries
+                    .into_iter()
+                    .map(|(id, title, mark, selected)| {
+                        // What it does now, else what is unread of it.
+                        let now = live.get(&id).and_then(Mark::of_live);
+                        (id, (title, now.or(mark.filter(|mark| *mark == Mark::Unread)), selected))
+                    })
+                    .collect()
+            })
+        };
+        let none = {
+            let shown = self.shown.clone();
+            switch_or_none(
+                move || shown.with(|shown| shown.as_ref().and_then(|shown| shown.page.as_ref()).is_some_and(|page| page.entries.is_empty())),
+                |none, _| none.then(|| text("No conversations about this yet.").text_size(12.)),
+            )
+        };
+        crate::list::scrolled(self.scroll.clone()).id(self.id("chat-history")).max_h(160.).child(
+            column().w_full().child(none).child(
+                crate::list::rows(&self.chats.0.runtime, rows, move |id, (title, mark, selected): (String, Option<Mark>, bool)| {
+                    let panel = panel.clone();
+                    button()
+                        .id(format!("chat-session-{id}"))
+                        .accessible_label(match mark {
+                            Some(mark) => format!("{title}. {}", mark.label()),
+                            None => title.clone(),
+                        })
                         .w_full()
-                        .gap(3.),
-                    )
-            },
+                        .h(28.)
+                        .px(8.)
+                        .gap(6.)
+                        .items_center()
+                        .rounded(5.)
+                        .bg(rgba(0))
+                        .hover(|style| style.bg(zgx::theme::tok::HOVER))
+                        .child(div().w(14.).shrink_0().children(mark.map(|mark| bubble(mark, 13.))))
+                        .child(
+                            text(title)
+                                .grow()
+                                .min_w(0.)
+                                .text_size(12.)
+                                .font_weight(if selected { 600 } else { 400 })
+                                .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
+                        )
+                        .on_click(move || {
+                            if !selected {
+                                panel.switch_to(id);
+                            }
+                        })
+                })
+                .flex_col()
+                .w_full()
+                .gap(1.),
+            ),
         )
     }
 }

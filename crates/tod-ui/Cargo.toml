@@ -6,7 +6,7 @@ publish = false
 
 [features]
 default = ["live"]
-live = ["dep:tod-agentd-client", "dep:tod-store"]
+live = ["dep:tod-agentd-client"]
 agent-socket = ["zgx-script/inspect"]
 
 [dependencies]
@@ -18,7 +18,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tod-core = { path = "../tod-core" }
 tod-visual-design = { path = "../tod-visual-design" }
 tod-sandbox = { path = "../tod-sandbox" }
-tod-store = { path = "../tod-store", optional = true }
+tod-store = { path = "../tod-store" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"

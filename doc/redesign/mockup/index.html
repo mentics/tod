@@ -101,6 +101,7 @@ html, body { margin: 0; background: var(--window); color: var(--text-primary); f
 .z-row .type, .z-row .flag, .zw-slot-head .type, .zw-slot-head .flag { color: var(--text-tertiary); }
 .z-row .type.done, .zw-slot-head .type.done { color: var(--status-done); }
 .z-row .flag.working, .zw-slot-head .flag.working { color: var(--status-working); }
+.z-row .flag.permission, .zw-slot-head .flag.permission { color: var(--status-approval); }
 .z-row .flag.unseen, .zw-slot-head .flag.unseen { color: var(--text-primary); }
 .z-spin-g { transform-box: fill-box; transform-origin: center; animation: z-spin 1s steps(6) infinite; }
 .z-row .ttl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -1139,7 +1140,7 @@ button.zw-navto:hover { background: var(--selected); }
   /* a done task is its type icon filled with a check: one icon, not two (CON-VISUAL-02) */
   function isDoneTask(it) { return it.type === 'Task' && it.status === 'Done'; }
   function TypeIcon(it) { var lbl = isDoneTask(it) ? 'Task, done' : it.type; return '<span class="type' + (isDoneTask(it) ? ' done' : '') + '" role="img" aria-label="' + esc(lbl) + '" title="' + esc(lbl) + '">' + icon(isDoneTask(it) ? 'taskDone' : TYPE_ICON[it.type]) + '</span>'; }
-  var CHAT = { seen: ['chat', 'Conversation'], working: ['chatWorking', 'Agent is replying'], unseen: ['chatUnseen', 'New reply you have not seen'] };
+  var CHAT = { seen: ['chat', 'Conversation'], working: ['chatWorking', 'Agent is replying'], permission: ['chatUnseen', 'Agent needs your permission'], unseen: ['chatUnseen', 'New reply you have not seen'] };
   function ChatIcon(state) { var c = CHAT[state]; return c ? '<span class="flag ' + state + '" role="img" aria-label="' + c[1] + '" title="' + c[1] + '">' + icon(c[0]) + '</span>' : ''; }
   /* the icon strip: the same in a collection row and in an inspector's title bar */
   /* rows keep empty slots so titles line up down the list; a title bar (compact) drops them */
@@ -1488,8 +1489,8 @@ button.zw-navto:hover { background: var(--selected); }
     function want(s) { var f = s.panel.follow; return !f ? S.inspect : f.item || selOf(f.slot); }
     function shownIn(s) { var n = S.nav[s.id], w = want(s); return n && n.w === w ? n.id : w; }
     function chatSt(id) { return S.bound.conversation === id ? S : S.pst[id] || (S.pst[id] = { chatTarget: S.inspect, sessionsOpen: false }); }
-    /* a conversation with an unsent message stays on its item */
-    function syncChats() { allSlots().forEach(function (s) { if (kindOf(s.id) !== 'conversation') return; var st = chatSt(s.id), w = want(s); if (w && !(S.draft[st.chatTarget] || '').trim()) st.chatTarget = w; }); }
+    /* an unsent message is kept with its conversation (S.draft) */
+    function syncChats() { allSlots().forEach(function (s) { if (kindOf(s.id) !== 'conversation') return; var st = chatSt(s.id), w = want(s); if (w) st.chatTarget = w; }); }
     function select(id, from) {
       S.inspect = id; if (from) S.sel[from] = id;
       allSlots().forEach(function (s) { if (s.panel && s.panel.follow && s.panel.follow.slot === from) delete S.nav[s.id]; }); syncChats();
@@ -2365,7 +2366,7 @@ button.zw-navto:hover { background: var(--selected); }
       var F = S.surface === 'view' && S.focus === s.id;
       delete S.unseen[S.chatTarget];
       var t = byId(S.chatTarget), log = S.chats[S.chatTarget] || [];
-      var sessions = S.sessionsOpen ? '<div class="zc-sessions">' + [['Cost field question', 'now', true], ['Split prototype tasks', 'Mon', false], ['Fixture data', 'Mon', false]].map(function (s) { return '<div class="z-row' + (s[2] ? ' cur' : '') + '"><span class="ttl">' + s[0] + '</span><span class="z-ter z-sm">' + s[1] + '</span></div>'; }).join('') + '</div>' : '';
+      var sessions = S.sessionsOpen ? '<div class="zc-sessions">' + [['Cost field question', 'now', true, chatState(S.chatTarget)], ['Split prototype tasks', 'now', false, 'working'], ['Fixture data', 'Mon', false, 'permission'], ['Rename the fields', 'Mon', false, 'unseen']].map(function (s) { return '<div class="z-row' + (s[2] ? ' cur' : '') + '">' + (ChatIcon(s[3]) || '<span style="width:14px"></span>') + '<span class="ttl">' + s[0] + '</span><span class="z-ter z-sm">' + s[1] + '</span></div>'; }).join('') + '</div>' : '';
       var msgs = log.map(function (m) {
         if (m.who === 'user') return '<div class="zc-user">' + esc(m.text) + '</div>';
         if (m.who === 'working') return '<div class="zc-who">' + StatusIcon({ status: 'Working', tip: false }) + ' Working…</div>';
@@ -2379,9 +2380,11 @@ button.zw-navto:hover { background: var(--selected); }
         Button({ icon: 'history', variant: 'ghost', size: 'sm icon', act: 'sessions', title: 'Sessions' }) + Button({ icon: 'chatNew', variant: 'ghost', size: 'sm icon', act: 'newchat', title: 'New conversation' }) + '</div>' + sessions +
         '<div class="zc-target">' + (t ? icon(TYPE_ICON[t.type], 'z-ter') + '<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">About <span class="z-link" data-act="inspect" data-arg="' + t.id + '">' + esc(titleOf(t)) + '</span></span>' : '<span style="flex:1"></span>') +
         '</div>' +
+        /* what the next message runs on; picking starts nothing */
+        '<div class="zc-target">' + Button({ label: 'Claude', size: 'sm', act: 'toast', arg: 'Claude, Codex, Cursor or Antigravity', title: 'Agent' }) + Button({ label: MODELS[S.model], size: 'sm', act: 'model', title: 'Model' }) + Button({ label: 'high', size: 'sm', act: 'toast', arg: 'Effort', title: 'Effort' }) + '<span class="z-ter z-sm">Default</span></div>' +
         '<div class="zc-log" data-sk="' + esc(S.chatTarget) + '">' + msgs + '</div>' +
         '<div class="zc-composer' + (F ? ' focused' : '') + '"><textarea id="zw-chat-in" placeholder="Ask, or tell the agent what to change">' + esc(draft) + '</textarea><div class="zc-tools">' +
-        Button({ icon: 'clip', variant: 'ghost', size: 'sm icon', act: 'toast', arg: 'Attach files or @mention items' }) + Button({ label: MODELS[S.model], variant: 'ghost', size: 'sm', act: 'model', title: 'Switch model' }) +
+        Button({ icon: 'clip', variant: 'ghost', size: 'sm icon', act: 'toast', arg: 'Attach files or @mention items' }) +
         '<span class="sp"></span><span class="z-ter z-sm">⌘↵</span>' + Button({ icon: 'send', variant: 'primary', size: 'sm icon', act: 'send', title: 'Send (⌘↵)' }) + '</div></div></div>';
     }
     /* lifecycle surface */

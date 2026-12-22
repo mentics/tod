@@ -1030,125 +1030,29 @@ impl Backend {
         Ok(Workspace::live(load_records(&session.fleet)?, frequency))
     }
 
-    pub fn load_chat(
+    /// Run `work` with the store and the data root, off the UI thread.
+    pub fn with_store<T: Send + 'static>(
         &self,
-        mut context: crate::chat::Context,
-    ) -> tokio::task::JoinHandle<Result<(crate::chat::Context, Vec<crate::chat::Session>), String>> {
-        use tod_store::conversation::{ConversationRepo, Focus, ProtocolKind};
-        use tod_store::fleet::node_actions::resolve_files_for_node;
-
-        let access = self.access.clone();
-        self.runtime.spawn_blocking(move || {
-            // Reading a conversation writes nothing; a read-only window shows it
-            // and never starts an agent or sends a turn (`Context::read_only`).
-            let load = || -> Result<_, Box<dyn std::error::Error>> {
-                let id = context.key.parse()?;
-                let (_opening, session) = access.open()?;
-                let (cwd, focus, previous) = session.fleet.read(|conn| {
-                    let focus = tod_core::conversation::context::focus_selection(conn, Focus::Node(id))?;
-                    let cwd = resolve_files_for_node(conn, &context.key)?
-                        .and_then(|files| files.worktree_dir().or_else(|| files.repo_dir()))
-                        .and_then(|dir| dir.host_path().map(Path::to_owned));
-                    let repo = ConversationRepo::new(conn);
-                    let mut previous = Vec::new();
-                    for conversation in repo.conversations_for_focus(Focus::Node(id))? {
-                        if conversation.protocol == ProtocolKind::Outline {
-                            let turns = repo.turns(conversation.id)?;
-                            previous.push(crate::chat::Session::from_tod(conversation, turns));
-                        }
-                    }
-                    Ok((cwd, focus, previous))
-                })?;
-                context.cwd = cwd.filter(|path| path.is_dir());
-                context.title = focus.display_title();
-                if !focus.path.is_empty() {
-                    context.description.push_str(&format!("\nOutline: {}", focus.path.join(" / ")));
-                }
-                for (label, lines) in focus.sections {
-                    if !lines.is_empty() {
-                        context.description.push_str(&format!("\n\n{label}\n{}", lines.join("\n")));
-                    }
-                }
-                if read_only() {
-                    context.read_only = true;
-                    context.cwd = None;
-                    context.note = Some("This window is read-only (--read-only): the conversation can be read, not continued.".into());
-                } else if context.cwd.is_none() {
-                    context.note = Some("This item has no local checkout. The agent can discuss its TOD context.".into());
-                }
-                Ok((context, previous))
-            };
-            load().map_err(|error| format!("Could not open task chat. {error}"))
-        })
+        work: impl FnMut(&FleetStore, &Path) -> Result<T, String> + Send + 'static,
+    ) -> tokio::task::JoinHandle<Result<T, String>> {
+        let store = self.fleet_access();
+        self.runtime.spawn_blocking(move || store.run(work))
     }
 
-    pub fn load_decision_chat(
-        &self,
-        task: String,
-        decision_id: uuid::Uuid,
-    ) -> tokio::task::JoinHandle<Result<(crate::chat::Context, Vec<crate::chat::Session>), String>> {
-        use crate::chat::{Context, Harness, Session as ChatSession};
-        use tod_store::{
-            conversation::ConversationRepo,
-            decisions::{DECISION_PENDING, DecisionRepo},
-            fleet::node_actions::resolve_agent_for_node,
-        };
-
-        let access = self.access.clone();
-        self.runtime.spawn_blocking(move || {
-            refuse_write("A chat with an agent")?;
-            let load = || -> Result<_, Box<dyn std::error::Error>> {
-                let task_id = task.parse()?;
-                let (_opening, session) = access.open()?;
-                Ok(session.fleet.read(|conn| {
-                    let decision = DecisionRepo::new(conn).get(decision_id)?
-                        .filter(|decision| decision.node_id == task_id && decision.status == DECISION_PENDING)
-                        .ok_or_else(|| std::io::Error::other("This task is no longer waiting for that decision."))?;
-                    let node = NodeRepo::new(conn).get(task_id)?
-                        .ok_or_else(|| std::io::Error::other("The task is no longer available."))?;
-                    let mut description = String::from(
-                        "Help the user understand this pending decision and compare the consequences of the options. The user records their answer in TOD. Keep the discussion advisory.\n\n",
-                    );
-                    description.push_str(&tod_core::conversation::triage::render_discussion(conn, &decision)?);
-                    let issue = tod_store::linear_collection::issue_for_task(conn, task_id)?;
-                    if let Some(issue) = &issue {
-                        use std::fmt::Write;
-                        writeln!(description, "\n### Linked Linear issue {}\n\n{}", issue.identifier, issue.url)?;
-                        if let Some(body) = &issue.description {
-                            writeln!(description, "\n{}", body.chars().take(8_000).collect::<String>())?;
-                        }
-                    }
-
-                    let conversations = ConversationRepo::new(conn);
-                    let mut previous = Vec::new();
-                    for id in [decision.conversation_id, decision.triage_conversation_id].into_iter().flatten() {
-                        if previous.iter().any(|(loaded, _)| *loaded == id) {
-                            continue;
-                        }
-                        if let Some(conversation) = conversations.get(id)? {
-                            previous.push((id, ChatSession::from_tod(conversation, conversations.turns(id)?)));
-                        }
-                    }
-                    let provider = resolve_agent_for_node(conn, &task)?.and_then(|resolved| resolved.agent.platform);
-                    let preferred_harness = match provider.as_deref() {
-                        Some("open_ai" | "openai" | "codex") => Some(Harness::Codex),
-                        Some("claude") => Some(Harness::Claude),
-                        _ => None,
-                    };
-                    let title = node.display_title();
-                    Ok((Context {
-                        key: format!("decision:{decision_id}"),
-                        title: format!("Discuss · {title}"),
-                        note: Some(decision.question),
-                        description,
-                        decision_discussion: true,
-                        preferred_harness,
-                        ..Default::default()
-                    }, previous.into_iter().map(|(_, session)| session).collect()))
-                })?)
-            };
-            load().map_err(|error| format!("Could not open decision chat. {error}"))
-        })
+    /// What every conversation `tod-agentd` runs is doing, as it changes. A
+    /// new listener first gets where each one is.
+    pub fn conversations(&self) -> tokio::sync::mpsc::UnboundedReceiver<tod_store::chats::Live> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        std::thread::spawn(move || {
+            for event in tod_agentd_client::remote::events() {
+                if let tod_agentd_client::Event::Chat { live } = event
+                    && tx.send(live).is_err()
+                {
+                    return;
+                }
+            }
+        });
+        rx
     }
 
     pub fn load_outline(&self, id: String) -> tokio::task::JoinHandle<Result<OutlineData, String>> {
@@ -1192,31 +1096,6 @@ impl Backend {
     /// The data root this window works in.
     pub fn root(&self) -> &Path {
         &self.access.root
-    }
-
-    /// Records an agent session a chat opened, as `tod-agentd` records those
-    /// of the runs it hosts: the daemon captures its transcript from there.
-    pub fn record_chat_session(&self, session: crate::chat::StartedSession) -> tokio::task::JoinHandle<Result<(), String>> {
-        use tod_agent::AgentPlatform;
-        use tod_store::fleet::{FleetMutation, NewAgentSession};
-        let access = self.fleet_access();
-        let platform = match session.harness {
-            crate::chat::Harness::Claude => AgentPlatform::Claude,
-            crate::chat::Harness::Codex => AgentPlatform::OpenAi,
-        };
-        let row = NewAgentSession {
-            agent_session_id: session.agent_session_id,
-            platform: platform.label().to_string(),
-            session_key: session.key,
-            title: session.title,
-            cwd: session.cwd.display().to_string(),
-        };
-        self.runtime.spawn_blocking(move || {
-            access.run(|fleet, _| {
-                fleet.enqueue(FleetMutation::RecordAgentSession(row.clone())).map_err(|error| format!("{error:#}"))?;
-                fleet.writer().flush().map_err(|error| format!("{error:#}"))
-            })
-        })
     }
 
     /// The open store, for Settings' managers to run slow work on a thread of

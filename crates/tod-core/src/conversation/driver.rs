@@ -107,6 +107,22 @@ pub struct ConversationConfig {
     pub context: InterviewContextSettings,
 }
 
+impl ConversationConfig {
+    /// The data root's settings and the install's media bundle.
+    pub fn for_data_root(data_root: &std::path::Path) -> Result<Self, String> {
+        let paths = crate::interview::TodPaths::at(data_root);
+        let settings = TodSettings::load(&paths).map_err(|e| format!("Settings: {e:#}"))?;
+        let media = MediaPaths::discover().map_err(|e| format!("Media bundle: {e}"))?;
+        Ok(Self {
+            data_root: data_root.to_path_buf(),
+            media,
+            launch: settings.launch_options_for(tod_store::AgentRole::Default),
+            settings_path: Some(paths.settings_path()),
+            context: settings.interview_context.clone(),
+        })
+    }
+}
+
 /// What the view shows about the turn in flight.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -212,6 +228,15 @@ pub struct ConversationDriver {
     launched: Option<AgentLaunchOptions>,
     /// A versioned workflow action supplies its own launch settings.
     launch_override: Option<AgentLaunchOptions>,
+    /// The provider, model and effort the user picked for this conversation.
+    /// Unlike every other launch it is never moved to another provider.
+    chosen: Option<AgentLaunchOptions>,
+    /// The id the row is created with, when the caller named the conversation
+    /// before its first message.
+    new_id: Option<Uuid>,
+    /// What the conversation is about besides its focus (a request on the
+    /// node), added to the opening context.
+    about: Option<String>,
     workflow_context: Option<WorkflowContext>,
     /// Where this driver last started a turn (this machine, a dev container,
     /// a sandbox). A live agent session stays where it started, so a turn
@@ -250,6 +275,9 @@ impl ConversationDriver {
             live_usage: None,
             launched: None,
             launch_override: None,
+            chosen: None,
+            new_id: None,
+            about: None,
             workflow_context: None,
             session_place: None,
             notices: Vec::new(),
@@ -267,6 +295,25 @@ impl ConversationDriver {
     pub(crate) fn with_launch_override(mut self, launch: AgentLaunchOptions) -> Self {
         self.launch_override = Some(launch);
         self
+    }
+
+    /// Create the conversation's row as `id`, so a caller can name it (and
+    /// watch it) before its first message.
+    pub fn with_new_id(mut self, id: Uuid) -> Self {
+        self.new_id = Some(id);
+        self
+    }
+
+    /// Add `about` to the opening context.
+    pub fn with_about(mut self, about: String) -> Self {
+        self.about = Some(about);
+        self
+    }
+
+    /// Run the following turns on exactly what the user picked; `None` goes
+    /// back to the settings and the node's Agent capability.
+    pub fn set_chosen_launch(&mut self, launch: Option<AgentLaunchOptions>) {
+        self.chosen = launch;
     }
 
     pub(crate) fn with_workflow_context(mut self, context: WorkflowContext) -> Self {
@@ -439,6 +486,12 @@ impl ConversationDriver {
         now: i64,
     ) -> Result<AgentLaunchOptions> {
         use crate::conversation::launch;
+        if let Some(chosen) = &self.chosen {
+            // The order is only the picked provider: at its usage limit the
+            // turn fails saying so, instead of going to one nobody picked.
+            let only = [chosen.platform];
+            return quota::route_with_order(fleet.paths().root(), chosen.clone(), Some(&only), now);
+        }
         let order = settings.agent_provider_order.as_deref();
         let desired = match (order, previous, &self.launch_override) {
             (None, Some(previous), _) => previous,
@@ -463,6 +516,9 @@ impl ConversationDriver {
 
     /// Preview the next launch, including the configured provider order.
     pub fn launch_options(&self, fleet: &FleetStore) -> AgentLaunchOptions {
+        if let Some(chosen) = &self.chosen {
+            return chosen.clone();
+        }
         if let Ok(settings) = self.load_settings(fleet)
             && settings.agent_provider_order.is_some()
             && let Ok(launch) = self.routed_launch(fleet, &settings, None, now_ms())
@@ -503,6 +559,16 @@ impl ConversationDriver {
         fleet: &FleetStore,
         agent: &mut A,
     ) -> Result<()> {
+        self.cancel_saying(fleet, agent, "Stopped")
+    }
+
+    /// [`Self::cancel`], with `why` as the error turn's text.
+    pub fn cancel_saying<A: AgentAccess + ?Sized>(
+        &mut self,
+        fleet: &FleetStore,
+        agent: &mut A,
+        why: &str,
+    ) -> Result<()> {
         let Some(run) = self.run.as_ref() else {
             return Ok(());
         };
@@ -515,7 +581,7 @@ impl ConversationDriver {
         let id = self
             .conversation_id
             .context("a run without a conversation")?;
-        self.append(fleet, id, TurnRole::Error, "Stopped")?;
+        self.append(fleet, id, TurnRole::Error, why)?;
         if let Err(err) = crate::efficiency::record_session(fleet, id, now_ms()) {
             self.notices.push(RunNotice::Error(format!("could not record stopped session profile: {err:#}")));
         }
@@ -1371,11 +1437,16 @@ impl ConversationDriver {
         )
     }
 
+    /// Create the conversation's row now, ahead of its first message.
+    pub fn ensure_saved(&mut self, fleet: &FleetStore) -> Result<Uuid> {
+        self.ensure_row(fleet)
+    }
+
     fn ensure_row(&mut self, fleet: &FleetStore) -> Result<Uuid> {
         if let Some(id) = self.conversation_id {
             return Ok(id);
         }
-        let id = Uuid::new_v4();
+        let id = self.new_id.unwrap_or_else(Uuid::new_v4);
         let launch = &self.launch_options(fleet);
         fleet.interview(
             ACTOR_USER,
@@ -1953,7 +2024,10 @@ impl ConversationDriver {
         if let Some(recipe) = self.workflow_context.as_ref().and_then(WorkflowContext::recipe) {
             fleet.read(|conn| opening_with(conn, env.media, env.data_root, id, recipe))
         } else {
-            let opening = self.protocol.opening(&env)?;
+            let mut opening = self.protocol.opening(&env)?;
+            if let Some(about) = &self.about {
+                opening.append_paragraph("about", about);
+            }
             self.with_tree_notice(fleet, id, opening)
         }
     }

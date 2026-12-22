@@ -82,6 +82,7 @@ pub mod implements;
 pub mod tag_migration;
 pub mod machine_settings;
 pub mod saved_views;
+pub mod chats;
 pub mod improvement_local;
 
 /// The SQLite binding the store's reads are written against, for callers that name a connection.

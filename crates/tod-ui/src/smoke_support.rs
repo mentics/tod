@@ -1169,3 +1169,43 @@ mod tests {
         assert_eq!(board.status(), "Paused");
     }
 }
+
+/// A conversation of `turns` messages (odd ones the user's), as core gives it.
+pub(crate) fn conversation(turns: usize) -> tod_core::chat::Page {
+    use tod_store::conversation::{Focus, ProtocolKind, Turn, TurnRole};
+    let (node, conversation) = (Uuid::new_v4(), Uuid::new_v4());
+    let launch = tod_agent::AgentLaunchOptions {
+        platform: tod_agent::AgentPlatform::Claude,
+        model: "opus".into(),
+        effort: "high".into(),
+    };
+    let turns = (1..=turns)
+        .map(|n| Turn {
+            seq: n as i64,
+            role: if n % 2 == 1 { TurnRole::User } else { TurnRole::Agent },
+            body: format!("Message {n}. {}", "It carries enough words to take a few lines in the transcript. ".repeat(4)),
+            parts: Vec::new(),
+            sent_context: None,
+            attachments: Vec::new(),
+            created_at: n as i64 * 1000,
+        })
+        .collect();
+    tod_core::chat::Page {
+        title: "A conversation".into(),
+        question: None,
+        entries: Vec::new(),
+        id: Some(conversation),
+        chat: Some(tod_core::chat::Chat {
+            id: conversation,
+            focus: Focus::Node(node),
+            protocol: ProtocolKind::Outline,
+            title: "A conversation".into(),
+            chosen: None,
+            used: None,
+            turns,
+            live: None,
+            error: None,
+        }),
+        default_launch: launch,
+    }
+}

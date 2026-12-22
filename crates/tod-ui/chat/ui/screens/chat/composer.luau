@@ -1295,11 +1295,8 @@ local function Composer(): Node
 			snap = snap,
 			menus_below = shown_new,
 			running = running,
-			access = access,
-			access_auto = function(): boolean
-				return store.offers_auto(model:get())
-			end,
-			plan = plan,
+			-- What it runs on is picked above the transcript (the panel's own).
+			no_model = true,
 			model = model,
 			effort = effort,
 			fast = fast,

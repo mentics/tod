@@ -25,7 +25,7 @@ impl AgentPlatform {
         match self {
             Self::Cursor => "Cursor",
             Self::OpenAi => "Codex",
-            Self::Google => "Google",
+            Self::Google => "Antigravity",
             Self::Claude => "Claude",
         }
     }

@@ -155,6 +155,8 @@ pub const CURSOR_MODELS: &[&str] = &[
     "tier:opus",
     "tier:sonnet",
     "tier:haiku",
+    "grok-4.7",
+    "grok-4.6",
     "composer-2",
     "composer-2.5",
     "claude-opus-5",

@@ -50,7 +50,7 @@ supervisor in that sandbox, not in the daemon on this machine";
 const TICK: Duration = Duration::from_secs(5);
 
 /// How long a drain lets a turn in flight finish before cancelling it.
-const DRAIN_PATIENCE: Duration = Duration::from_secs(20);
+pub(crate) const DRAIN_PATIENCE: Duration = Duration::from_secs(20);
 const DRAIN_CANCELLED: Duration = Duration::from_secs(8);
 
 /// A wake delivered to a supervised node's sandbox, and the stop row it answered.
@@ -2606,16 +2606,7 @@ fn can_restore_workflow_wait(state: &AutopilotState, outcome: &Outcome) -> bool 
 /// What a run's conversations are configured with: the data root's settings
 /// and the install's media bundle.
 fn config(data_root: &std::path::Path) -> Result<ConversationConfig, String> {
-    let paths = tod_core::interview::TodPaths::at(data_root);
-    let settings = tod_core::interview::TodSettings::load(&paths).unwrap_or_default();
-    let media = tod_core::media::MediaPaths::discover().map_err(|e| format!("Media bundle: {e}"))?;
-    Ok(ConversationConfig {
-        data_root: data_root.to_path_buf(),
-        media,
-        launch: settings.launch_options_for(tod_store::AgentRole::Default),
-        settings_path: Some(paths.settings_path()),
-        context: settings.interview_context.clone(),
-    })
+    ConversationConfig::for_data_root(data_root)
 }
 
 /// A node's in-flight slot in the gate re-check schedule. [`release`](Self::release)
