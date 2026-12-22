@@ -38,7 +38,7 @@ pub mod verify;
 pub(crate) mod workflow_context;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use driver::{drive_assigned, drive_assigned_capped, drive_new};
 pub use driver::{

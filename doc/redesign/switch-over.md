@@ -16,7 +16,7 @@ Each is a session of its own, in its own worktree, merged to main when done. `to
 | Suggestions and opening work | Accept and dismiss suggestions; open a task's terminal and code editor |
 | Log window | Errors, warnings, and logs of the app and the daemon, with `--log-level` |
 | Cloud VMs | List and delete the workspace's sandboxes. **Built** ([Settings, Cloud VMs](settings.md#cloud-vms)) |
-| Visual designer | The browser design flow, in a crate of its own |
+| Visual designer | The browser design flow, in `crates/tod-visual-design`; Design on an obligation in the inspector. **Built** ([Panel types](panel-types.md)) |
 
 Not assigned yet:
 

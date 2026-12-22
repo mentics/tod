@@ -93,6 +93,7 @@ reverse.**
 - `crates/tod-cli` — the `tod-cli` binary that agents shell out to. Depends on `tod-core` + `tod-store` only (no UI, no agent transport) so it starts fast.
 - `crates/tod-core` — policy and orchestration shared by the UI and the CLI: conversation and interview flow, process/phase rules, bundled process- and media-doc resolution, path/settings resolution, the task model, and agent context assembly. Decides *when* and *what* to persist.
 - `crates/tod-agent` — agent transport: the provider interface and its implementations across platforms (Cursor, Claude, mock) and environments. **A leaf crate with no `tod-*` dependencies by design** — it knows how to hold conversations and sessions, and nothing about paths, settings, process docs, or persistence. It is told what to say and reports back.
+- `crates/tod-visual-design` — the browser half of visual design: the local server and bridge script, the browser launcher and window movers, page feedback and screenshots. **A leaf crate** (no `tod-*` dependencies, no UI toolkit); the conversation half is `tod_core::visual_design::session` and the `visual_design` protocol.
 - `crates/tod-store` — durable persistence. SQLite-backed (`rusqlite`) storage for **fleet** (agents/tasks/worktrees) and **outline** (task tree) data, plus credentials (OS keyring + `chacha20poly1305` encryption), settings, paths, and Linear API integration. Depends on `tod-agent` for the agent types it persists (`AgentPlatform`, `AgentLaunchOptions`).
 - Cloud sandboxes (Blaxel; [doc/cloud-sandboxes/setup.md](doc/cloud-sandboxes/setup.md), design in `blaxel-remote.md`): `crates/tod-sandbox` (leaf lib: Blaxel API, relay client, provisioning, `sandboxes.toml`; each writer saves only the keys it changed, under a lock, so a creation that takes minutes never puts back another writer's golden: `Config::save_changes`), `crates/tod-sandbox-cli` (the `tod-sandbox` binary), `crates/tod-zed-shim` (the `ssh`/`scp`/`sftp` Zed runs, routing `<name>.tod` hosts to sandboxes), `crates/tod-relay` (the Linux server inside each sandbox, cross-built for `x86_64-unknown-linux-musl`; protocol in `relay-protocol.md`), and `assets/sandbox/bootstrap.sh` (installs dependencies on any image).
   A sandbox can reach what only this machine can (a database behind an IP allowlist): the relay's `/tunnel` carries port forwards back here ([doc/cloud-sandboxes/port-forwarding.md](doc/cloud-sandboxes/port-forwarding.md)), and for a node running in the cloud `tod-cli db` asks the daemon, through the orchestrator's broker, to open one and sign a short-lived RDS IAM login ([database-access.md](doc/cloud-sandboxes/database-access.md)). No credential is stored in a sandbox.
@@ -464,7 +465,7 @@ Every agent conversation is a `tod_core::conversation` driver (see
 **Protocols** below) run through `ui::agent_runs::AgentRuns`: the chat
 drawer's freeform chats, the lifecycle sessions the autopilot drives (Implement,
 Verify, Review, Fix, phase agents), and visual design (the `visual_design`
-protocol, whose browser half is `visual_design/`;
+protocol, whose browser half is the crate `tod-visual-design`;
 `doc/ui/visual-design-browser.md`). The old standalone chat window and the
 visual-design panel's embedded chat are gone. A surface's context is assembled
 by `tod_core::context_recipes::build_message` (via
