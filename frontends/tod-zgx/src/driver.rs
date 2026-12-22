@@ -38,6 +38,8 @@
 //! `test-user` seam, which plays the user's input so all of the above can be
 //! tested without a hand on the mouse.
 
+mod masked;
+
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
@@ -394,6 +396,15 @@ impl Future for Guarded {
 }
 
 async fn handle(driver: &Rc<Driver>, session: &Session, line: &str) -> String {
+    let typed = || driver.ui.upgrade().map(|ui| masked::typed(&ui)).unwrap_or_default();
+    // Before and after: the command itself may type the text or clear it.
+    let mut secrets = typed();
+    let reply = answer(driver, session, line).await;
+    secrets.extend(typed());
+    masked::hide(reply, &secrets)
+}
+
+async fn answer(driver: &Rc<Driver>, session: &Session, line: &str) -> String {
     let Ok(request) = serde_json::from_str::<Value>(line.trim()) else {
         // Not ours to judge: the framework's own message.
         return match session.answer(line) {

@@ -150,6 +150,7 @@ pub mod scheduler;
 pub mod wait_cadence;
 pub mod session_name;
 pub mod stop_questions;
+pub mod stuck_request;
 pub mod suggestions;
 pub mod task;
 pub mod task_setup;
