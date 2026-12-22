@@ -137,6 +137,7 @@ pub fn classify(mutation: &OutlineMutation) -> Option<(ActionKind, Entity, Uuid)
     use OutlineMutation as M;
     Some(match mutation {
         M::CreateNode { node_id, .. } => (Create, Entity::Node, (*node_id)?),
+        M::CreateItem { node_id, .. } => (Create, Entity::Node, *node_id),
         M::CreateObligation { obligation_id, .. } => {
             (Create, Entity::Obligation, (*obligation_id)?)
         }

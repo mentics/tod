@@ -18,7 +18,7 @@ Every panel follows [CON-KEYBOARD-01](product-definitions.md#con-keyboard-01--op
 What the user can do with a task's run, the same from three places: the inspector's **Runner** section, a collection row's menu, and the [command palette](command-palette.md). `tod_core::runner_actions` decides what is offered and does it, from the same rules as `tod-cli runner` and the Shepherd ([runner menu](../runner-menu/design.md)); the app only shows and asks.
 
 - **Inspector.** How the run stands and where it runs, a button with the action that state calls for (Start, Resume, Stop now…), an arrow with the rest, and **Defer…** or **Bring back**. The last action's result, or why it failed, stays below.
-- **Row menu.** Right-click, or `M` on the current row: the runner actions, then **Chat with an agent about this** and **Navigate to…**.
+- **Row menu.** Right-click, or `R` on the current row: the runner actions, then **Chat with an agent about this** and **Navigate to…**.
 - **Palette.** One command per action, on the selected task. One that its state does not offer says why.
 - **No open-ended pause.** A task is stopped, or [deferred](supervision.md) for a time the user picks.
 - **What removes something asks first.** Migrate to…, Reset environment and Delete sandbox list what would be stopped, pushed and removed. The highlight starts on **Cancel**. Migrate to… removes files through the [files dialog](task-setup.md), which handles uncommitted work; a running task is stopped first, then asked about its files.
@@ -31,6 +31,7 @@ Settings holds plain settings (a theme, a hover delay) and also the places where
 - **Appearance** — theme and hover delay.
 - **Lifecycle editor** — author and publish workflows ([Lifecycle workflows](lifecycles.md)).
 - **Locations** — where a node's files come from (this machine, a dev container, a cloud sandbox).
+- **Cloud VMs** — the workspace's cloud sandboxes, and deleting one ([Settings](settings.md)).
 
 **Settings sections** — the complete list is kept in [settings](settings.md). Every page and every section is a palette result: choosing it opens Settings in the focused slot and jumps to that page, scrolled to the section, with its first control focused.
 

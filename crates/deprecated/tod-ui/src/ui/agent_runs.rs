@@ -25,34 +25,16 @@ use tod_core::conversation::implement::HandoffAnswer;
 use tod_core::conversation::{ConversationConfig, ConversationDriver, SharedAgentAccess};
 #[cfg(test)]
 use tod_core::conversation::ConversationStatus;
-use tod_store::conversation::{Conversation, ConversationRepo, Focus, ProtocolKind};
+use tod_store::conversation::{ConversationRepo, Focus, ProtocolKind};
 use tod_store::fleet::FleetStore;
 use tod_store::interview::{ACTOR_USER, InterviewCommand};
-use tod_store::outline::OutlineMutation;
 use tod_store::outline::repos::PlanStepRepo;
-use tod_store::outline::repos::plan_steps::STATUS_IN_PROGRESS;
 use uuid::Uuid;
 
 /// The answer a decision gets when the user settled it outside the app.
 pub const RESOLVED_ELSEWHERE: &str = "Resolved outside the app, in the agent's own session";
 
-/// The conversation that most recently handed a plan step back on `focus`:
-/// whichever of its implementation/verification conversations was updated
-/// last (there is at most one of each per focus — `Protocol::cwd` — so "most
-/// recent" picks the one whose agent produced the handoff).
-pub fn latest_handoff_conversation(
-    conn: &rusqlite::Connection,
-    focus: Focus,
-) -> anyhow::Result<Option<Conversation>> {
-    let repo = ConversationRepo::new(conn);
-    let implement = repo.latest_for_focus_with_protocol(focus, ProtocolKind::Implementation)?;
-    let verify = repo.latest_for_focus_with_protocol(focus, ProtocolKind::Verification)?;
-    Ok(match (implement, verify) {
-        (Some(a), Some(b)) => Some(if a.updated_at >= b.updated_at { a } else { b }),
-        (Some(a), None) | (None, Some(a)) => Some(a),
-        (None, None) => None,
-    })
-}
+pub use tod_core::stuck_request::latest_handoff_conversation;
 
 /// One node's runs, as a status label (`state` / `state →` / `→ state`, W11)
 /// reads them.
@@ -628,12 +610,12 @@ impl AgentRuns {
                     // it stops the answer here, with the error.
                     let message =
                         tod_core::lifecycle::answer::record_plan_step_handoff_answer(&prepare_fleet, &step, &answer)?;
-                    anyhow::Ok((conversation_id, message))
+                    anyhow::Ok((conversation_id, message, step))
                 })
                 .await;
             let result = match prepared {
                 Err(err) => Err(err),
-                Ok((conversation_id, message)) => {
+                Ok((conversation_id, message, step)) => {
                     // The step goes back to `in_progress` only once the answer
                     // has gone out, as in the synchronous path.
                     let sent = this
@@ -658,18 +640,7 @@ impl AgentRuns {
                         Ok(()) => {
                             cx.background_executor()
                                 .spawn(async move {
-                                    fleet.interview(
-                                        ACTOR_USER,
-                                        InterviewCommand::ConversationEdit {
-                                            conversation_id,
-                                            mutation: OutlineMutation::UpdatePlanStepStatus {
-                                                step_id,
-                                                status: STATUS_IN_PROGRESS.to_string(),
-                                                note: None,
-                                                reason: None,
-                                            },
-                                        },
-                                    )?;
+                                    tod_core::stuck_request::reopen_step(&fleet, &step)?;
                                     anyhow::Ok(())
                                 })
                                 .await
@@ -706,25 +677,7 @@ impl AgentRuns {
         let step = fleet
             .read(|conn| PlanStepRepo::new(conn).get(step_id))?
             .with_context(|| format!("plan step {step_id} not found"))?;
-        let mutation = OutlineMutation::UpdatePlanStepStatus {
-            step_id,
-            status: STATUS_IN_PROGRESS.to_string(),
-            note: None,
-            reason: None,
-        };
-        match Self::latest_handoff_conversation_in(fleet, Focus::Node(step.node_id))? {
-            Some(conversation_id) => {
-                fleet.interview(
-                    ACTOR_USER,
-                    InterviewCommand::ConversationEdit { conversation_id, mutation },
-                )?;
-            }
-            None => {
-                fleet.enqueue_outline(mutation)?;
-                fleet.writer().flush()?;
-            }
-        }
-        Ok(())
+        tod_core::stuck_request::reopen_step(fleet, &step)
     }
 
 }

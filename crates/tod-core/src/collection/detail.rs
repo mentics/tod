@@ -47,6 +47,8 @@ pub struct Detail {
     /// last check answered (`tod_store::tag_checks`); `None` for an item with
     /// neither.
     pub tag_check: Option<TagCheck>,
+    /// The item's description; `None` when it has none.
+    pub description: Option<String>,
 }
 
 /// A held transition in words, for the inspector.
@@ -138,7 +140,10 @@ pub fn load(conn: &Connection, node: Uuid) -> Result<Detail> {
         reason: checked.reason,
     });
     let tag_check = (!pending.is_empty() || last.is_some()).then_some(TagCheck { pending, last });
-    Ok(Detail { cost: spent.label(), unpriced: spent.unpriced_lines(), activity: lines, obligations, held, tag_check })
+    let description = tod_store::outline::repos::NodeRepo::new(conn)
+        .get_extra_content(node, tod_store::outline::EXTRA_CONTENT_DETAILS)?
+        .filter(|body| !body.trim().is_empty());
+    Ok(Detail { description, cost: spent.label(), unpriced: spent.unpriced_lines(), activity: lines, obligations, held, tag_check })
 }
 
 /// Milliseconds since the epoch, whichever unit a source recorded: seconds and

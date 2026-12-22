@@ -317,7 +317,9 @@ fn node_label(conn: &Connection, node_id: Uuid) -> String {
     }
 }
 
-fn validate_delete(conn: &Connection, root_id: Uuid) -> Result<()> {
+/// Why `root_id` and everything below it cannot be deleted now: an agent or a
+/// shell runs on one of them.
+pub fn validate_delete(conn: &Connection, root_id: Uuid) -> Result<()> {
     let outline = OutlineRepo::new(conn);
     let entry = outline
         .get_entry(root_id)?

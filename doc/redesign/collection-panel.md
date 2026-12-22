@@ -62,7 +62,7 @@ Use the existing [item-list interaction](../ui/item-list.md#what-the-component-o
 | **Status** | The default row layout gives status its own position with a distinguishable glyph and semantic color. Expose the status label in accessible row text and on focus or hover. Leave the position empty when status is unavailable. Lifecycle phase can appear as a labeled field. |
 | **Title and details** | The title opens the item's normal inspector or detail panel. Grouping, nesting, and status leave title color available for the user's own purposes. Show tags as space permits. **Edit tags** shows which tags were added manually or automatically. |
 | **Group and branch** | A group heading carries a field value and count. An expandable item row carries an item name and remains actionable. Start with groups on the outside and relationship nesting inside each group. When a parent is outside the group or collection, show the child at that group's top level. |
-| **Selection and actions** | Focus identifies the row under the keyboard cursor. Mark an item with Space or Shift-click on its title. Shift+Up or Shift+Down moves to the adjacent visible item, skipping group headings, and marks the inclusive range from the starting cursor row. Reversing direction shrinks that range while preserving prior marks. A subtle leading edge and row tint show each mark, and the row's accessible name includes its marked state. Marks survive collapse. The action menu offers **Focused item**, **Marked items**, **This group**, or **All matches** where applicable, with a count for the chosen scope. A command awaiting confirmation keeps the item IDs it showed when it opened. A row's own menu (right-click, or `M`) holds a task's [runner actions](panel-types.md#runner-actions). |
+| **Selection and actions** | Focus identifies the row under the keyboard cursor. Mark an item with Space or Shift-click on its title. Shift+Up or Shift+Down moves to the adjacent visible item, skipping group headings, and marks the inclusive range from the starting cursor row. Reversing direction shrinks that range while preserving prior marks. A subtle leading edge and row tint show each mark, and the row's accessible name includes its marked state. Marks survive collapse. The action menu offers **Focused item**, **Marked items**, **This group**, or **All matches** where applicable, with a count for the chosen scope. A command awaiting confirmation keeps the item IDs it showed when it opened. A row's own menu (right-click, or `R`) holds a task's [runner actions](panel-types.md#runner-actions). |
 
 Start with one row per placement when an item has multiple matching parents. Count and mark by item identity so repeated rows represent one target. Stop a cyclic branch before a row would repeat in its own ancestry. If a cycle has no top-level item, start at its first item in sort order so every member can still be reached. Offer a relationship details link from the affected row. A live refresh keeps focus on the same item when it can. If that item leaves, move focus to the next visible row or the results header. Remove marks for items that leave the collection and update the count.
 
@@ -76,6 +76,28 @@ Start with one row per placement when an item has multiple matching parents. Cou
 **Keyboard.** Tab and Shift+Tab enter and leave the collection pane as a single stop. On entry, show the current row cursor and let the next arrow key move it. Expose the active row to assistive technology. Use Up and Down to browse, Space to mark an item, and Enter to open it. Left collapses the focused group or branch if it is open. Otherwise, Left moves to the row’s visible parent if one exists. Right expands a collapsed group or branch and keeps the cursor on it. Page Up and Page Down move the row cursor by approximately one visible pane height and keep the destination in view. From a row, `/` opens the config widget and focuses its current chip. In the widget, Tab moves among controls and Enter commits the current choice. Escape first cancels an active chip edit, even after Tab moves focus to another control in the panel. Escape while browsing chips returns focus to the config name. With a text field focused, typing keys retain their text-editing behavior. Use the same commands in menus and the command palette.
 
 **Acceptance** — In a mixed collection, distinguish a task and a requirement by type. A task can show **Blocked** alongside a **Review** phase. Collapse a group containing a mark and verify that the selected count is stable. Mark an item appearing under two parents and confirm that the bulk tag action targets it once. Complete the flow by keyboard.
+
+## REQ-COLLECTION-05 · Edit the outline
+
+Tasks and other outline items are created, renamed, described, moved and deleted where they are listed: on a row, in the inspector, or from the palette. One dialog holds every form. Esc closes it with nothing changed.
+
+| Edit | Row key | What it does |
+|---|---|---|
+| **New item** | `N` after the row, `⇧N` in it | A title makes a **Task** or a **Plain item** (only holds others). A Linear ticket (`ENG-123` or its link) takes the ticket's title, and selects the task that already has it instead of making a second. The new item gets the cursor |
+| **Rename** | `F2` | The title only; the ticket is not part of it |
+| **Edit description** | `D` in the inspector | Markdown. `⌘Enter` saves. Refused when the description changed since it was opened |
+| **Move to…** | `M` | Search the item's outline by name or path. The item itself and what is below it are not offered |
+| **Reorder** | `⌥←` out, `⌥→` in; `⌥↑` `⌥↓` among its siblings | The move is made in the outline, whatever order the rows show |
+| **Delete** | `⌘⌫` | Below |
+
+- **Delete shows what it removes first**: every item below, and every worktree and sandbox at or below it. Those are removed first, then the item. **Delete** is offered only while nothing is in the way: a location that cannot be removed yet is named with why. **Commit or discard…** settles uncommitted work in the [files dialog](task-setup.md), which then removes the locations and deletes the item; **Check again** reads them anew. If something changed after the list was shown, nothing is deleted and the list is read again.
+- A move that would leave behind a worktree or sandbox made from the Files settings it leaves opens the same files dialog first. A task that got its agent from an item it leaves keeps those agent settings as its own.
+- A manual list keeps `⌫` (leave the list) and `⌥↑` `⌥↓` (its own order). In a grouped list `⌥↑` `⌥↓` do not reorder.
+- Each edit is one step for ⌘Z. Undoing a delete brings the items back, not a removed worktree or sandbox.
+
+Built: `tod_core::outline_edit`, `crates/tod-ui/src/collection/outline_edit.rs`.
+
+**Acceptance** — By keyboard alone, create a task in another, rename it, describe it, move it, delete it, and undo each. Delete an item whose child has a worktree with uncommitted work: the dialog names the location and offers no Delete.
 
 ## REQ-COLLECTION-04 · Configure row display
 

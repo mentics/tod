@@ -31,7 +31,7 @@ pub fn inverse(action: &ActionRow) -> Result<Vec<OutlineMutation>> {
     };
     let wrong = || anyhow::anyhow!("action {} recorded the wrong kind of state", action.id);
     let inverse = match &action.mutation {
-        M::CreateNode { .. } | M::RestoreNodeSubtree { .. } => M::DeleteNode { node_id: id },
+        M::CreateNode { .. } | M::CreateItem { .. } | M::RestoreNodeSubtree { .. } => M::DeleteNode { node_id: id },
         M::CreateObligation { .. } | M::RestoreObligationRow { .. } => {
             M::DeleteObligation { obligation_id: id }
         }
@@ -184,6 +184,7 @@ pub fn inverse(action: &ActionRow) -> Result<Vec<OutlineMutation>> {
                     node_id: id,
                     parent_id,
                     index: ordinal,
+                    agent: Default::default(),
                 },
                 _ => return Err(wrong()),
             }

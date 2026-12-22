@@ -35,11 +35,11 @@ Working requirements for the redesign. The workspace should let a user define th
 
 The [current architecture](../architecture.md) and [unified view](../ui/unified-view.md) describe the existing application. This folder describes the intended redesign.
 
-The [native ZGX frontend](../../frontends/tod-zgx/README.md#collection-panels) opens selected requirements from this directory as items. The Markdown files supply the initial requirement text.
+The [native ZGX frontend](../../crates/tod-ui/README.md#collection-panels) opens selected requirements from this directory as items. The Markdown files supply the initial requirement text.
 
 ## Keep the mockup and the app in step
 
-The [design mockup](mockup/README.md) (open `mockup/index.html` in a browser) and the [ZGX app](../../frontends/tod-zgx/README.md) show one design. These documents decide when the two differ.
+The [design mockup](mockup/README.md) (open `mockup/index.html` in a browser) and the [ZGX app](../../crates/tod-ui/README.md) show one design. These documents decide when the two differ.
 
 - Design changes normally start in the mockup. A change that starts in the app is brought back to the mockup in the same piece of work.
 - Either way, update the document that owns the behavior, and use the same names, wording, keys, and defaults in both.

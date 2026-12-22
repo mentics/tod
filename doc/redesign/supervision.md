@@ -91,6 +91,12 @@ A queue on the left, one brief on the right. In a narrow slot the queue moves to
 2. A diagram of what is behind the question, with real values and the failing part marked.
 3. The requirements it touches, what was found, and what else it affects.
 
+**A credential an agent needs** shows its name, why the agent asks, and the hosts it is sent to. The user enters the value (typed hidden, saved to the credential store, never shown again and never seen by the agent), says they can't provide it, or, having set it in the task's environment, retries. A retry that finds nothing stored says so and leaves it waiting. Where the credential calls for a new sandbox that would lose work, it asks first: keep the sandbox or recreate it.
+
+**A plan step handed back** shows the step, why it stopped and its answers: the choices it asked about, or **Retry** when it lacked access. The answer puts the step back to work.
+
+Both show and are answered wherever a task's decisions are, the inspector included. Neither takes an answer in the user's own words.
+
 **A draft** shows what changed, then any warnings, then a diagram of changed, affected, and unchanged parts. Selecting a part shows why it matters and its code. Below is why the draft is ready. The user either chooses a reviewer and a priority and marks it ready, or sends it back with a note.
 
 A priority is one of the repository's priority labels: one that names "priority", or `P0` to `P4`. Marking ready opens the pull request, asks the reviewer and sets the label, and notes it in Activity. Sending back is the user's own move to implementation (`active`), with the note as its reason.
@@ -107,7 +113,9 @@ A request's diagram (`decisions.brief_diagram`) shows each part with a real valu
 
 An answer reaches the agent as soon as it is given, so it cannot be undone. **Correct it**, on an answered decision, takes what the agent should know now; it is recorded as a later answer on the same request, and the agent reads it with the option first picked.
 
-**Acceptance** — From the keyboard, answer a decision, skip one, send a draft back with a note, and mark another ready with a reviewer, without opening GitHub or the task.
+Credentials and handed-back plan steps are built (`tod_core::stuck_request`). A cloud task is woken after the answer; if that fails, the panel says so until dismissed.
+
+**Acceptance** — From the keyboard, answer a decision, give a credential, retry a plan step, skip one, send a draft back with a note, and mark another ready with a reviewer, without opening GitHub or the task.
 
 ## Keys
 
@@ -117,6 +125,7 @@ An answer reaches the agent as soon as it is given, so it cannot be undone. **Co
 | Shepherd | Enter opens the inspector, P starts, pauses, or resumes, F does the task next, L leaves it to me or gives it back, ←→ close or open a group |
 | Resolve blockers, any | N skips, D discusses, Space scrolls the brief |
 | Resolve blockers, a decision | 1–9 answer, Enter writes an answer |
+| Resolve blockers, a credential | 1 or Enter types the value (Enter saves, Esc cancels), 2 can't provide it, 3 retries |
 | Resolve blockers, a draft | 1 marks ready, 2 sends back, R reviewer, P priority, ←→ choose a part of the diagram |
 
 An inspector or conversation can [follow](../ui/shell-redesign.md#req-follow-01--choose-what-a-panel-follows) either panel.
