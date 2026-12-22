@@ -812,7 +812,9 @@ impl Blockers {
             move || {
                 who.asked().and_then(|open| {
                     let mut who = Vec::new();
-                    if let Some(asked_by) = &open.brief.asked_by {
+                    if open.kind == decision::Kind::Choice
+                        && let Some(asked_by) = &open.brief.asked_by
+                    {
                         who.push(format!("Asked by the {asked_by} agent"));
                     }
                     if open.brief.triaged {
