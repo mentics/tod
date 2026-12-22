@@ -1,6 +1,6 @@
 # tod on ZGX
 
-The design system and working mockup for the **new tod GUI**: the native `frontends/tod-zgx` app (Rust + ZGX) that replaces the GPUI app. Try it full screen at [tod ZGX mockup](https://claude.ai/artifact/KzUzGnQDTNMsfZspe9xkEN) (the **Window** card is the same thing, scaled down); every other card is a part of it.
+The design system and working mockup for the **new tod GUI**: the native `crates/tod-ui` app (Rust + ZGX) that replaces the GPUI app. Try it full screen at [tod ZGX mockup](https://claude.ai/artifact/KzUzGnQDTNMsfZspe9xkEN) (the **Window** card is the same thing, scaled down); every other card is a part of it.
 
 ## What the new GUI is
 
@@ -26,7 +26,7 @@ Around them: **Search tod** (⌘K) for items, collections and commands; **Settin
 
 ## Look
 
-Zeron's visual language, from `frontends/tod-zgx/chat/ui/themes/zeron-{dark,light}.json` and `chat/ds/palette.luau`: a near-black glass window with raised surfaces, white-wash controls, and one **dusty violet** accent (`#9277b0` dark, `#7a55c4` light) kept for focus, marks and tags. Status is an icon, each with its own shape, and its colour reinforces it: working (spinner, `CON-VISUAL-04`; nothing pulses), needs decision (question, indigo), approval (badge, amber), planning (list, violet), waiting (clock, gray), done (check, emerald), failed (cross, red), blocked (slash, red), limited (hourglass, orange). Three themes: Dark, Light and **Monochrome**, which uses no hue at all.
+Zeron's visual language, from `crates/tod-ui/chat/ui/themes/zeron-{dark,light}.json` and `chat/ds/palette.luau`: a near-black glass window with raised surfaces, white-wash controls, and one **dusty violet** accent (`#9277b0` dark, `#7a55c4` light) kept for focus, marks and tags. Status is an icon, each with its own shape, and its colour reinforces it: working (spinner, `CON-VISUAL-04`; nothing pulses), needs decision (question, indigo), approval (badge, amber), planning (list, violet), waiting (clock, gray), done (check, emerald), failed (cross, red), blocked (slash, red), limited (hourglass, orange). Three themes: Dark, Light and **Monochrome**, which uses no hue at all.
 
 Type is **Geist** for UI (13px body, 12 secondary, 11 labels), **Geist Mono** for ids. There is no other typeface; headlines are Geist. Spacing on a 4px grid; 32px controls, 24px in rows and cards, 28px rows; corners 4/6/8/12.
 

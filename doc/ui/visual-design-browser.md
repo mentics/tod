@@ -58,7 +58,7 @@ Non-goals
 ```
 
 Modules in `crates/tod-visual-design/src/`, a leaf crate with no `tod-*`
-dependency and no UI toolkit, used by both apps:
+dependency and no UI toolkit:
 
 - `server.rs`: `DesignServer`
 - `browser.rs`: the `Browser` trait, `chrome.rs` its only implementation
@@ -375,13 +375,13 @@ region is its `clip` parameter and the full page is `captureBeyondViewport`.
 - `Capabilities` gains `screenshot: bool`, so a browser without CDP simply does
   not offer the buttons. Chromium-family browsers added later share it.
 
-### In the ZGX app
+### In the app
 
 `tod_core::visual_design::session::DesignSession` runs the conversation for an
 app: it opens the obligation's latest one, sends what the user writes and what
-the page posts one turn at a time, and accepts the draft. The ZGX app holds one
+the page posts one turn at a time, and accepts the draft. The app holds one
 session and one design window for the whole app on a thread of its own
-(`frontends/tod-zgx/src/live/designer.rs`); the inspector starts it, shows its
+(`crates/tod-ui/src/live/designer.rs`); the inspector starts it, shows its
 progress and errors, and ends it (`src/collection/designer.rs`,
 [panel types](../redesign/panel-types.md)). One mockup is designed at a time,
 because the browser profile is one per data root.

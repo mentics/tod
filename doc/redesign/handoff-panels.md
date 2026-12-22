@@ -1,6 +1,6 @@
 # Handoff: follow links, Shepherd, and Resolve blockers
 
-Build these three in the [ZGX app](../../frontends/tod-zgx/README.md). They are designed, specified, and working with mock data in the [mockup](mockup/README.md) (`doc/redesign/mockup/index.html`). Nothing here is built in the app. Delete this file, and its link in the [README](README.md), when all three are.
+Build these three in the [ZGX app](../../crates/tod-ui/README.md). They are designed, specified, and working with mock data in the [mockup](mockup/README.md) (`doc/redesign/mockup/index.html`). Nothing here is built in the app. Delete this file, and its link in the [README](README.md), when all three are.
 
 | Piece | Specification | See it in the mockup |
 |---|---|---|
@@ -19,7 +19,7 @@ The slots-and-views shell is on `js/zgx-gui-implementation-1fdfe6` (at `53332aca
 
 ## What the app has today
 
-Paths are under `frontends/tod-zgx/src`, on that branch.
+Paths are under `crates/tod-ui/src`, on that branch.
 
 | Area | Today | Needed |
 |---|---|---|

@@ -85,7 +85,7 @@ fn register_app_lifecycle(cx: &mut gpui::App) {
             );
             #[cfg(feature = "agent-socket")]
             crate::agent_socket::shutdown();
-            tod_visual_design::launcher::shutdown_all();
+            crate::visual_design::launcher::shutdown_all();
             cx.quit();
         }
     })
@@ -93,7 +93,7 @@ fn register_app_lifecycle(cx: &mut gpui::App) {
     // Any other way out (the control socket's quit, the OS) closes the design
     // window too, so no browser is left behind.
     cx.on_app_quit(|_| {
-        tod_visual_design::launcher::shutdown_all();
+        crate::visual_design::launcher::shutdown_all();
         async {}
     })
     .detach();

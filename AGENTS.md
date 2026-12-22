@@ -4,7 +4,7 @@ This file guides coding agents (Claude Code, Codex, Cursor, Antigravity) working
 
 ## What this is
 
-`tod` is a desktop task/agent management application built with **GPUI** (GPU-accelerated UI, Rust) and **gpui-component**. It manages "obligations", a conversation (the workbench's chat drawer) where the user directs an agent that edits the outline (with every change reversible), an interview-style workflow for turning conversation into tasks, and a "fleet" of coding agents (Claude, Cursor) working in worktrees.
+`tod` is a desktop task/agent management application in Rust, its window built with **ZGX** (a GPU UI framework). It manages "obligations", a conversation (the workbench's chat drawer) where the user directs an agent that edits the outline (with every change reversible), an interview-style workflow for turning conversation into tasks, and a "fleet" of coding agents (Claude, Cursor) working in worktrees.
 
 **Start with [doc/architecture.md](doc/architecture.md)**: the one-page overview of the processes (app, daemon, `tod-cli`, supervisor, orchestrator, relay), the crate layering, the data root, how agents are driven, where work runs, and the rules that hold everywhere. The sections below are the crate-by-crate detail behind it.
 
@@ -23,7 +23,7 @@ cargo run -p tod -- --data-root "$AGENT_SCRATCH_DIR/tod-root"
 
 # Fresh, isolated sandbox (recommended for testing changes)
 rm -rf .local/test/my-sandbox
-cargo run -p tod -- --data-root "$AGENT_SCRATCH_DIR/tod-root" --agent mock --no-focus
+cargo run -p tod -- --data-root "$AGENT_SCRATCH_DIR/tod-root"
 
 # Type-check across the workspace (matches CI)
 cargo check --workspace --all-targets
@@ -42,7 +42,7 @@ cargo nextest run -p tod-ui some_test_name
 # nextest arguments, default `--workspace`.
 scripts/check-test-leaks.sh -p tod-core -p tod-store
 
-# Release build — excludes the TCP agent-control socket entirely
+# Release build — excludes the inspection socket entirely
 cargo build --release -p tod --no-default-features
 
 # Verify a bundled install without opening the UI
@@ -64,18 +64,14 @@ CI runs `cargo check --workspace --all-targets` on Ubuntu, Windows, and macOS. C
 - `tod-core`'s `build.rs` stamps the build with the git commit and a hash of the `tod-cli` sources. Anything it makes cargo treat as changed recompiles `tod-core` and every crate above it (~15s even when nothing changed). It must only `rerun-if-changed` paths that exist (use `git rev-parse --git-path`; in a worktree the branch ref is in the common dir) and, in dev builds, must not track git HEAD.
 
 - Always run `cargo check` / `cargo test` / `cargo build` with an explicit ~120s timeout, even when you expect them to be fast. Tests can hang intermittently (a spawned process, a port, a wait on stdin); a timeout is cheap insurance and should be the default, not a special case. If 120s proves too short for a particular command, raise it for that command rather than dropping the policy.
-- Scope test runs to what the change actually touches (`cargo nextest run -p tod-store ...`) rather than defaulting to the whole workspace, which pulls in the full GPUI build. Use `--workspace` when the change is broad or you need the CI-equivalent check.
+- Scope test runs to what the change actually touches (`cargo nextest run -p tod-store ...`) rather than defaulting to the whole workspace, which pulls in the full UI build. Use `--workspace` when the change is broad or you need the CI-equivalent check.
 - A test that needs a directory under the temp dir takes it from `tod_test_util::scratch_dir(prefix)` (crate `tod-test-util`, a dev-dependency; removed when the test's thread ends, even on failure) or owns a `tempfile::TempDir`; never a bare `std::env::temp_dir().join(..)` with a hand-written `remove_dir_all` (a failing assert skips it, and 82,000 leaked directories once filled the disk). `scripts/check-test-leaks.sh` catches leaks.
 - Piping through `grep`/`head` to cut noise is fine and preferred — don't remove that just to see more output.
 - If you do intentionally background a long-running command (e.g. an ultra review, a release build), don't just sit idle waiting on it — either continue other work, or if there's nothing else to do, poll it periodically (sleep, then check) rather than blocking indefinitely on a single wait.
 
-### `--agent mock` for UI work
+### Driving the app for UI work (dev builds only)
 
-For any UI-facing change, prefer driving the real app over guessing: `--agent mock` gives an instant, in-process fake agent (no real API calls), and `--no-focus` keeps every window it opens from stealing OS focus while the user keeps working (the agent control socket implies it, but pass it anyway on any automated launch). `--agent cursor` drives the real Cursor Agent CLI over ACP and is only for rare protocol-level smoke tests.
-
-### Agent control socket (dev/CI only, not in release builds)
-
-Requires the default `agent-socket` feature. Launch with `--agent-socket-port PORT` (give parallel instances distinct ports) and drive it with a line-oriented protocol (`key`, `text`, `click`, `sync`, `shot`) — see [README.md](README.md) for the full command table and the `.local/agent/ui-smoke/` scripts. Use a random/unused port per subagent run to avoid clashing with other instances.
+For any UI-facing change, drive the real app rather than guess. Build `tod` and `tod-cli`, then launch with `ZGX_INSPECT_SOCKET=1` (serves the inspection socket and prints its path; JSON lines, `{"cmd":"help"}`), `ZGX_OFFSCREEN=1` (macOS: the window never shows, so it never takes the user's focus), and a `--data-root` and `--state` of your own. `tod --smoke-test` runs the UI's own checks on a scratch root. Set `TOD_AGENTD_AGENT=mock` for a daemon whose runs use the in-process fake agent; the chat has no mock. Details: [crates/tod-ui/README.md](crates/tod-ui/README.md).
 
 ## Errors are never hidden
 
@@ -92,12 +88,12 @@ The dependency direction is deliberate: **policy depends on transport, never the
 reverse.**
 
 - `crates/tod` — thin launcher binary. Owns `build.rs` (which installs the `process/`, `media/` and `skills/` bundles next to the executable) and little else.
-- `crates/deprecated/` — the GPUI app and its patched gpui, kept only until the ZGX app (`frontends/tod-zgx`) replaces it ([plan](doc/redesign/switch-over.md)). Add nothing to it; new UI goes in the ZGX app.
-- `crates/deprecated/tod-ui` — all GPUI code: views, app shell, input/focus primitives, the unified workbench and its chat drawer, interview views, and the dev-only agent control socket.
-- `crates/tod-cli` — the `tod-cli` binary that agents shell out to. Depends on `tod-core` + `tod-store` only (no GPUI, no agent transport) so it starts fast.
+- `crates/tod-ui` — the app's window (ZGX): launch options, views and slots, collection panels, inspectors, the command palette, settings, the agent chat, and the dev-only inspection socket ([README](crates/tod-ui/README.md)). UI crates never call GitHub or hold policy: that is `tod-core`.
+- `crates/deprecated/` — the old GPUI app: unbuilt source to port from, deleted once the pieces in [switch-over.md](doc/redesign/switch-over.md) are built. Never add to it, fix it, or depend on it. Where this file describes a screen of `crates/deprecated/tod-ui` (the unified workbench, chat drawer, task panel), it records behavior to port, not what the app does today.
+- `crates/tod-cli` — the `tod-cli` binary that agents shell out to. Depends on `tod-core` + `tod-store` only (no UI, no agent transport) so it starts fast.
 - `crates/tod-core` — policy and orchestration shared by the UI and the CLI: conversation and interview flow, process/phase rules, bundled process- and media-doc resolution, path/settings resolution, the task model, and agent context assembly. Decides *when* and *what* to persist.
 - `crates/tod-agent` — agent transport: the provider interface and its implementations across platforms (Cursor, Claude, mock) and environments. **A leaf crate with no `tod-*` dependencies by design** — it knows how to hold conversations and sessions, and nothing about paths, settings, process docs, or persistence. It is told what to say and reports back.
-- `crates/tod-visual-design` — the browser half of visual design: the local server and bridge script, the browser launcher and window movers, page feedback and screenshots. **A leaf crate** (no `tod-*` dependencies, no UI toolkit) that both apps use; the conversation half is `tod_core::visual_design::session` and the `visual_design` protocol.
+- `crates/tod-visual-design` — the browser half of visual design: the local server and bridge script, the browser launcher and window movers, page feedback and screenshots. **A leaf crate** (no `tod-*` dependencies, no UI toolkit); the conversation half is `tod_core::visual_design::session` and the `visual_design` protocol.
 - `crates/tod-store` — durable persistence. SQLite-backed (`rusqlite`) storage for **fleet** (agents/tasks/worktrees) and **outline** (task tree) data, plus credentials (OS keyring + `chacha20poly1305` encryption), settings, paths, and Linear API integration. Depends on `tod-agent` for the agent types it persists (`AgentPlatform`, `AgentLaunchOptions`).
 - Cloud sandboxes (Blaxel; [doc/cloud-sandboxes/setup.md](doc/cloud-sandboxes/setup.md), design in `blaxel-remote.md`): `crates/tod-sandbox` (leaf lib: Blaxel API, relay client, provisioning, `sandboxes.toml`; each writer saves only the keys it changed, under a lock, so a creation that takes minutes never puts back another writer's golden: `Config::save_changes`), `crates/tod-sandbox-cli` (the `tod-sandbox` binary), `crates/tod-zed-shim` (the `ssh`/`scp`/`sftp` Zed runs, routing `<name>.tod` hosts to sandboxes), `crates/tod-relay` (the Linux server inside each sandbox, cross-built for `x86_64-unknown-linux-musl`; protocol in `relay-protocol.md`), and `assets/sandbox/bootstrap.sh` (installs dependencies on any image).
   A sandbox can reach what only this machine can (a database behind an IP allowlist): the relay's `/tunnel` carries port forwards back here ([doc/cloud-sandboxes/port-forwarding.md](doc/cloud-sandboxes/port-forwarding.md)), and for a node running in the cloud `tod-cli db` asks the daemon, through the orchestrator's broker, to open one and sign a short-lived RDS IAM login ([database-access.md](doc/cloud-sandboxes/database-access.md)). No credential is stored in a sandbox.
@@ -1046,32 +1042,15 @@ and not recorded in a conversation's change set.
 
 The interview flow turns a conversation with two agents (question maker, answer processor) into obligations. All interview data — questions (queue and history), agent memory, a trigger-fed change log, and agent sessions — lives in the database (`tod_store::interview`, schema v15); every write is an `InterviewCommand` run on the fleet writer and attributed to an actor (the user, or an agent session via `TOD_INTERVIEW_ACTOR`). `driver.rs` decides when each agent takes a turn and which session it goes to (reuse, resume, or rotate to a fresh snapshot); `context.rs` builds the snapshot a session gets once and the per-turn delta of changes it did not make itself; `client.rs` is how `tod-cli` and the mock agents reach the data (mutation socket when the app is running, direct store otherwise); `mock.rs` plays both agents for `--agent mock`; `routing.rs` decides completion (`interview_work_remains` gates whether the task list can proceed). `db.rs` is the interview-session store. Spec: `doc/new-reqs/interview-protocol.md`.
 
-### `crates/deprecated/tod-ui::views` and `ui`
-
-GPUI views live under `views/` (task list, obligations, agent panels, transcripts, command history) and share input/focus primitives from `ui/`. See the keyboard-focus convention below — it applies to any new editable view.
-
 ### UI styling
 
-[doc/ui-style-guide.yaml](doc/ui-style-guide.yaml) is the source of truth for how the UI looks. Implement each style once, named after its guide entry; views use those implementations, never raw colors, sizes, or spacing.
+[doc/redesign/visual-language.md](doc/redesign/visual-language.md) is the source of truth for how the UI looks and its shared interactions. Implement each style once; views use those implementations, never raw colors, sizes, or spacing.
 
 **Never hide a scrollbar.** Any view that holds more than it shows has its scrollbar on screen all the time, never only while scrolling or hovered, whatever the system setting, in the app's one style ([visual language](doc/redesign/visual-language.md), "Scrollbars never hide").
 
 ### Redesign mockup
 
-The interactive mockup of the new ZGX app (`frontends/tod-zgx`) is checked in at [doc/redesign/mockup/](doc/redesign/mockup/README.md): open `index.html` in a browser (self-contained, no server). Edit its sources under `design-system/` (`components/bundle.js`, `bundle.css`, `tokens.json`), then run `python3 doc/redesign/mockup/build.py` and commit both; never edit `index.html` by hand. A design change updates the mockup, the owning `doc/redesign/` document, and the app together ([doc/redesign/README.md](doc/redesign/README.md#keep-the-mockup-and-the-app-in-step)).
-
-### Lists
-
-Every list-shaped view (obligations, plan steps, findings, the change set, command history) is converging on one item-list component, which owns the cursor, selection, navigation keys, the row menu, drag reordering, and edit mode. It groups to any depth but its *content rows never nest* — that, not grouping depth, is what separates it from the node tree, where nodes own nodes. The node tree and the transcript are out of scope. The same item affords the same actions wherever it is shown. Spec, including the keyboard-focus rules and the migration order: [doc/ui/item-list.md](doc/ui/item-list.md).
-
-### GPUI keyboard focus: navigation mode vs. edit mode
-
-Multi-line and single-line text fields must not trap keyboard navigation. The established pattern (see `crates/deprecated/tod-ui/src/interview/views/workspace.rs` for the reference implementation):
-
-- **Navigation mode (default)**: parent view owns focus; arrow keys move a highlight among stops (buttons, fields, rows); text inputs are stops but stay **disabled** until edit mode; Enter or a click enters edit mode; Tab does *not* move between stops.
-- **Edit mode**: a `*_editing` flag re-enables the `Input` and focuses it next frame; Escape exits edit mode and restores the nav highlight; for single-line fields Enter also exits/commits (bind via `key_context::including_input`); multi-line fields keep Enter for newlines and use Ctrl+Enter to submit.
-- Disabled inputs must be removed from the GPUI tab order via `set_input_tab_stop` (see `crates/deprecated/tod-ui/src/ui/key_context.rs`), or Tab will focus them with a cursor while typing is silently blocked.
-- Use `key_context::excluding_input` / `NOT_INPUT` for surface-level shortcuts and `key_context::including_input` for handlers (Escape, Enter-to-commit) that must still fire while an `Input` has focus.
+The interactive mockup of the app (`crates/tod-ui`) is checked in at [doc/redesign/mockup/](doc/redesign/mockup/README.md): open `index.html` in a browser (self-contained, no server). Edit its sources under `design-system/` (`components/bundle.js`, `bundle.css`, `tokens.json`), then run `python3 doc/redesign/mockup/build.py` and commit both; never edit `index.html` by hand. A design change updates the mockup, the owning `doc/redesign/` document, and the app together ([doc/redesign/README.md](doc/redesign/README.md#keep-the-mockup-and-the-app-in-step)).
 
 ### Showing an item's title
 
@@ -1079,46 +1058,33 @@ Show a node, list or task by `tod_store::outline::DisplayTitle` (`x.display_titl
 
 ### Dynamic text must be selectable
 
-Any text whose content is data rather than fixed UI chrome (error messages, status strings, agent replies, transcripts, query results, criteria/detail rows, etc.) must be rendered with `crate::ui::selectable_text::selectable_text` (or `selectable_markdown` for markdown) instead of a plain `div().child(string)`, so the user can drag-select and copy it everywhere in the app. Static chrome — button labels, section headings, fixed captions — may stay plain `div` text. See `crates/deprecated/tod-ui/src/ui/selectable_text.rs` and its existing call sites (e.g. `agent_transcripts.rs`, `lifecycle_panel.rs`) for the pattern.
-
-### Cross-panel keyboard navigation
-
-Any multi-column view moves the focused panel with Left/Right. Where those keys already act on a panel's own content (the task tree collapses/expands and selects the parent with them), the panel binds **Ctrl+Left / Ctrl+Right** instead. `crates/deprecated/tod-ui/src/ui/pane_nav.rs` owns the shared `PaneFocusLeft` / `PaneFocusRight` actions: `bind_pane_nav(cx, surface)` registers plain *and* Ctrl arrows, `bind_modified_pane_nav(cx, surface)` registers Ctrl only. Ctrl+arrows are registered on every multi-column surface, so the same chord crosses panels everywhere.
-
-Drawer panels in the Tasks view do not move focus themselves — they emit a `FocusTaskList` event and the shell (`crates/deprecated/tod-ui/src/app/window.rs`) routes it, mirroring how `Close` is handled.
+Any text whose content is data rather than fixed UI chrome (error messages, status strings, agent replies, transcripts, query results, criteria/detail rows, etc.) must be selectable, so the user can drag-select and copy it everywhere in the app. Static chrome (button labels, section headings, fixed captions) may stay plain text.
 
 ### Stopping a `tod` you launched
 
 Stop an instance you started yourself when you are done with it, and only that
-one: other `tod` processes are the user's or another session's. Ask it to quit
-through its control socket, which closes its windows the way the user would
-(so it shuts down cleanly):
-
-```bash
-python -c "import socket;s=socket.create_connection(('127.0.0.1',PORT));s.sendall(b'quit
-')"
-```
-
-Only if it does not exit, kill it, and find it by what is unique to your
-launch — its `--data-root` or `--agent-socket-port` on the command line — never
-by name (`taskkill /IM tod.exe` and `pkill tod` hit every instance):
+one: other `tod` processes are the user's or another session's. Stop it by the
+process id you got at launch, or find it by what is unique to your launch, its
+`--data-root` on the command line, never by name (`taskkill /IM tod.exe` and
+`pkill tod` hit every instance):
 
 ```powershell
 Get-CimInstance Win32_Process -Filter "Name='tod.exe'" | Where-Object { $_.CommandLine -like '*<your data root>*' } | Stop-Process
 ```
 
 (`pkill -f -- '--data-root <your data root>'` on Linux and macOS.) Give every
-launch its own data root and port so this is unambiguous.
+launch its own data root so this is unambiguous. The data root's `tod-agentd` keeps
+running after the window closes: stop yours the same way.
 
 ### Feature flags
 
-`agent-socket` (default-on) compiles the TCP UI-automation control socket into dev/CI builds; release builds should use `--no-default-features` so that code isn't present in the shipped binary at all (not just disabled at runtime).
+`agent-socket` (default-on) compiles the inspection socket into dev/CI builds; release builds should use `--no-default-features` so that code isn't present in the shipped binary at all (not just disabled at runtime).
 
 ### Journeys
 
 `crates/tod-journey` defines the append-only record format (`Record`/`Actor`/`Event`) that captures what a user, the app, and agents did, for later analysis and for filing problem reports. Recording happens through `tod_core::journey::record`, which is a no-op when the app is not installed with a journey sink configured — call sites never need to branch on whether journeys are on. Every new user-facing lifecycle action (a button or menu entry in the task panel, such as the runner menu) must record a `UserAction` with a `Presented` snapshot of the buttons that were on screen and which was primary, following the pattern in `crates/deprecated/tod-ui/src/unified/panels/task.rs` (`record_action`, `presented`) — this is what lets later analysis tell whether the highlighted action was the one actually clicked. Any new node-scoped table needs a `journey_changes` trigger (`crates/tod-store/src/journey_changes.rs`'s pattern) so its writes surface as `DataChanged` rows in the journey; a table intentionally left out needs a documented reason at its definition site. `crates/tod-journeys` is the standalone receiver binary (`init`/`pull`/`show`/`stats`) that decrypts and analyzes bundles sent from `tod`; see `doc/journeys/spec.md` for the full format and protocol.
 
-### Unified view
+### Unified view (the old app; to port, not to extend)
 
 `crates/deprecated/tod-ui/src/unified/` is the multi-column workbench for supervising
 many nodes at once: `mod.rs` (`UnifiedView`, `ColumnModel`, column

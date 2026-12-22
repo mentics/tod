@@ -1,4 +1,4 @@
-/* tod · ZGX — Zeron's look (frontends/tod-zgx/chat/ds) as CSS. Views use these classes and tokens, never raw values. */
+/* tod · ZGX — Zeron's look (crates/tod-ui/chat/ds) as CSS. Views use these classes and tokens, never raw values. */
 html, body { margin: 0; background: var(--window); color: var(--text-primary); font-family: var(--font-sans); font-size: 13px; line-height: 18px; -webkit-font-smoothing: antialiased; }
 * { box-sizing: border-box; }
 .z-demo { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; padding: var(--space-4); }

@@ -246,9 +246,7 @@ impl CredentialDialog {
     }
 
     fn can_test(&self) -> bool {
-        self.info.as_ref().and_then(|i| i.entry.as_ref()).is_some_and(|e| {
-            e.test_url.as_deref().is_some_and(|u| !u.trim().is_empty()) && !e.hosts.is_empty()
-        })
+        self.info.as_ref().and_then(|i| i.entry.as_ref()).is_some_and(tod_core::stuck_request::can_test)
     }
 
     fn typed(&self, cx: &App) -> String {

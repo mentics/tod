@@ -1,0 +1,38 @@
+[package]
+name = "tod-ui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+default = ["live"]
+live = ["dep:tod-agentd-client", "dep:tod-store"]
+agent-socket = ["zgx-script/inspect"]
+
+[dependencies]
+tod-agent = { path = "../tod-agent" }
+tod-palette = { path = "../tod-palette" }
+tod-agentd-client = { path = "../tod-agentd-client", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+tod-core = { path = "../tod-core" }
+tod-visual-design = { path = "../tod-visual-design" }
+tod-sandbox = { path = "../tod-sandbox" }
+tod-store = { path = "../tod-store", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+uuid = { version = "1", features = ["v4"] }
+zgx = { git = "https://github.com/zeronsh/zgx", rev = "b8f298b6b9d1a363adf9e21655334a6e260dc4c7" }
+zgx-desktop = { git = "https://github.com/zeronsh/zgx", rev = "b8f298b6b9d1a363adf9e21655334a6e260dc4c7" }
+zgx-script = { git = "https://github.com/zeronsh/zgx", rev = "b8f298b6b9d1a363adf9e21655334a6e260dc4c7", default-features = false, features = ["i18n", "svg", "png"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSError", "NSData"] }
+objc2-app-kit = { version = "0.3", features = ["NSWorkspace", "NSApplication", "NSResponder", "NSImage", "block2"] }
+
+[build-dependencies]
+zgx-script = { git = "https://github.com/zeronsh/zgx", rev = "b8f298b6b9d1a363adf9e21655334a6e260dc4c7", default-features = false }
