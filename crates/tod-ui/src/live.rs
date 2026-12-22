@@ -21,6 +21,7 @@ use tod_store::outline::{
 };
 use tod_store::{fleet::FleetStore, lifecycle_config};
 
+mod designer;
 mod improve;
 mod stuck;
 
@@ -35,6 +36,7 @@ use crate::{
 pub struct Backend {
     access: Arc<StoreAccess>,
     runtime: Arc<tokio::runtime::Runtime>,
+    designer: Arc<designer::Hub>,
 }
 
 /// Serialize local store opens from this window. Without a daemon, overlapping
@@ -399,6 +401,7 @@ impl Backend {
                 history: Default::default(),
             }),
             runtime: Arc::new(runtime),
+            designer: Default::default(),
         })
     }
 
@@ -422,6 +425,7 @@ impl Backend {
                 history: Default::default(),
             }),
             runtime: Arc::new(runtime),
+            designer: Default::default(),
         })
     }
 

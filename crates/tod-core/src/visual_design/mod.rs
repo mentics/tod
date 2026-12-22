@@ -1,7 +1,10 @@
 //! The visual-design mockup operations the app and `tod-cli` share: staging a
 //! mockup file under the data root, accepting a conversation's working draft
 //! (recorded in its change set), and telling whether the draft differs from
-//! the saved mockup. Design: `doc/ui/visual-design-browser.md` section 8.2.
+//! the saved mockup. [`session`] is the conversation an app runs beside the
+//! design window. Design: `doc/ui/visual-design-browser.md` section 8.2.
+
+pub mod session;
 
 use crate::conversation::context::visual_design_draft_path;
 use anyhow::{Context, Result, bail};

@@ -16,6 +16,7 @@ tod-agentd-client = { path = "../tod-agentd-client", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tod-core = { path = "../tod-core" }
+tod-visual-design = { path = "../tod-visual-design" }
 tod-sandbox = { path = "../tod-sandbox" }
 tod-store = { path = "../tod-store", optional = true }
 serde = { version = "1", features = ["derive"] }
@@ -28,6 +29,7 @@ zgx-desktop = { git = "https://github.com/zeronsh/zgx", rev = "b8f298b6b9d1a363a
 zgx-script = { git = "https://github.com/zeronsh/zgx", rev = "b8f298b6b9d1a363adf9e21655334a6e260dc4c7", default-features = false, features = ["i18n", "svg", "png"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 objc2 = "0.6"
 block2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSError", "NSData"] }
