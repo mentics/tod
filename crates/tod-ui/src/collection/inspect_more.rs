@@ -509,15 +509,15 @@ impl Extras {
         self.store.is_some() && item.kind != "Outline"
     }
 
-    /// Whether a form is open, so typing in the inspector is text, not a key.
-    pub fn forms_open(&self) -> bool {
-        self.editing_tags.with(Option::is_some) || self.linking.with(Option::is_some) || self.describing.with(Option::is_some) || self.work.taking_keys()
+    /// Whether a form is open for `item`, so typing in the inspector is text, not a key.
+    pub fn forms_open(&self, item: &str) -> bool {
+        self.editing_tags.with(Option::is_some) || self.linking.with(Option::is_some) || self.describing.with(Option::is_some) || self.work.taking_keys(item)
     }
 
     /// A key typed in the inspector while no form is open. Returns whether it
     /// was a shortcut: `e` edits the tags, `l` makes a link, `t` takes the change set.
     pub fn shortcut(self: &Rc<Self>, key: &str, item: &Item) -> bool {
-        if self.forms_open() || !self.editable(item) {
+        if self.forms_open(item.id.as_ref()) || !self.editable(item) {
             return false;
         }
         match key {

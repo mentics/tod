@@ -1632,7 +1632,7 @@
           return rowOf(r, Badge({ label: r.st, tone: r.st === 'Open' ? 'accent' : '' }) + r.sc.map(function (c) { return Badge({ label: c }); }).join(''),
             acts([['Status', 'S', r.st === 'Left' ? 'Reopen it: it then has to be fixed' : 'Out of scope, or declined']].concat([['Importance', 'I'], ['Impact', 'X'], ['Complexity', 'C']].map(function (a) { return [a[0], a[1], 'Next ' + a[0].toLowerCase()]; }))));
         }).join('') +
-        '<div class="z-sm z-sec">What the latest review covered</div>' + w.cov.map(function (c) { return '<div class="z-sm" style="display:flex;gap:8px;padding:0 8px"><span class="z-sec" style="width:150px">' + c[0] + '</span><span' + (c[2] ? ' style="color:var(--danger)"' : ' class="z-ter"') + '>' + c[1] + '</span></div>'; }).join('');
+        '<div class="z-sm z-sec">Latest review: what it covered</div>' + w.cov.map(function (c) { return '<div class="z-sm" style="display:flex;gap:8px;padding:0 8px"><span class="z-sec" style="width:150px">' + c[0] + '</span><span' + (c[2] ? ' style="color:var(--danger)"' : ' class="z-ter"') + '>' + c[1] + '</span></div>'; }).join('');
     }
 
     /* REQ-PRODUCT-02: a task chooses which obligations of a product item it implements (doc/redesign/product-definitions.md).

@@ -66,8 +66,9 @@ struct Edit {
     item: String,
     plan: Plan,
     /// It is the open form's: close the form once it is saved, not before, so
-    /// a refusal never loses what was typed.
-    form: bool,
+    /// a refusal never loses what was typed. The inspector it is in, which
+    /// focus goes back to.
+    form: Option<Slot>,
     /// Where the cursor goes once it is made.
     then: Option<At>,
 }
@@ -81,9 +82,15 @@ pub(super) struct Panel {
     form: Signal<Option<(String, Form)>>,
     body: Signal<String>,
     section: Signal<String>,
-    error: Signal<String>,
+    /// The form was just opened, so it takes focus; one shown again because
+    /// its item was selected again does not.
+    fresh: Cell<bool>,
+    /// What went wrong, and on which item.
+    error: Signal<Option<(String, String)>>,
     queue: RefCell<VecDeque<Edit>>,
     running: Cell<bool>,
+    /// The form's edit is being written.
+    saving: Cell<bool>,
     in_view: InView,
     /// Each inspector's own node: focus goes back to it when a form closes.
     homes: RefCell<HashMap<String, NodeHandle>>,
@@ -98,17 +105,27 @@ impl Panel {
             form: runtime.signal(None),
             body: runtime.signal(String::new()),
             section: runtime.signal(String::new()),
-            error: runtime.signal(String::new()),
+            fresh: Cell::new(false),
+            error: runtime.signal(None),
             queue: RefCell::default(),
             running: Cell::new(false),
+            saving: Cell::new(false),
             in_view: InView::default(),
             homes: RefCell::default(),
         }
     }
 
-    /// Whether typed keys belong to this panel's form or status choices.
-    pub fn taking_keys(&self) -> bool {
-        self.form.with(Option::is_some) || self.choosing.with(Option::is_some)
+    /// Whether keys typed on `item` belong to its form or status choices.
+    pub fn taking_keys(&self, item: &str) -> bool {
+        self.form_on(item) || self.choosing.with(|open| open.as_ref().is_some_and(|(of, _)| of == item))
+    }
+
+    fn form_on(&self, item: &str) -> bool {
+        self.form.with(|open| open.as_ref().is_some_and(|(of, _)| of == item))
+    }
+
+    fn fail(&self, item: &str, error: String) {
+        self.error.set(Some((item.to_string(), error)));
     }
 
     pub fn home(&self, slot: Slot, node: NodeHandle) {
@@ -136,7 +153,7 @@ impl Panel {
 
     fn close_form(&self) {
         self.form.set(None);
-        self.error.set(String::new());
+        self.error.set(None);
     }
 }
 
@@ -241,7 +258,7 @@ impl Extras {
             self.tasks.spawn(async move {
                 let read = job.await;
                 if let Err(error) = &read {
-                    me.work.error.set(format!("Could not read the obligations, plan and findings. {error}"));
+                    me.work.fail(&item, format!("Could not read the obligations, plan and findings. {error}"));
                 }
                 me.work.loaded.loaded(&item, generation, read.ok());
                 me.bump();
@@ -262,10 +279,14 @@ impl Extras {
             loop {
                 let next = me.work.queue.borrow_mut().pop_front();
                 let Some(edit) = next else { break };
-                match me.run(edit).await {
+                let item = edit.item.clone();
+                me.work.saving.set(edit.form.is_some());
+                let done = me.run(edit).await;
+                me.work.saving.set(false);
+                match done {
                     Ok(changed) => wrote |= changed,
                     Err(error) => {
-                        me.work.error.set(error);
+                        me.work.fail(&item, error);
                         // What was queued behind it was meant for what it would
                         // have made.
                         me.work.queue.borrow_mut().clear();
@@ -292,9 +313,10 @@ impl Extras {
             let read = store.work(&edit.item).await.map_err(|error| format!("Saved, but could not read it back. {error}"))?;
             self.work.loaded.loaded(&edit.item, self.generation.get(), Some(read));
         }
-        self.work.error.set(String::new());
-        if edit.form {
+        self.work.error.set(None);
+        if let Some(slot) = edit.form {
             self.work.form.set(None);
+            self.work.go_home(slot);
         }
         if let Some(at) = edit.then {
             self.work.put_cursor(&edit.item, at);
@@ -304,7 +326,7 @@ impl Extras {
     }
 
     fn plan(self: &Rc<Self>, item: &str, then: Option<At>, plan: impl FnOnce(&Work) -> Result<Option<InterviewCommand>, String> + 'static) {
-        self.edit(Edit { item: item.to_string(), plan: Box::new(plan), form: false, then });
+        self.edit(Edit { item: item.to_string(), plan: Box::new(plan), form: None, then });
     }
 
     fn open_form(&self, item: &str, form: Form) {
@@ -323,13 +345,18 @@ impl Extras {
             })
             .unwrap_or_default();
         self.work.choosing.set(None);
-        self.work.error.set(String::new());
+        self.work.error.set(None);
+        self.work.fresh.set(true);
         self.work.body.set(body);
         self.work.section.set(section);
         self.work.form.set(Some((item.to_string(), form)));
     }
 
     fn save_form(self: &Rc<Self>, slot: Slot) {
+        // A second Enter while it is being saved would add it twice.
+        if self.work.queue.borrow().iter().any(|edit| edit.form.is_some()) || self.work.saving.get() {
+            return;
+        }
         let Some((item, form)) = self.work.form.get() else { return };
         let Ok(node) = item.parse::<Uuid>() else { return };
         let (body, section) = (self.work.body.get(), self.work.section.get());
@@ -346,8 +373,7 @@ impl Extras {
             Form::NewStep { after } => work.add_step(node, new, after, &body).map(Some),
             Form::Step(id) => work.edit_step(id, &body),
         });
-        self.edit(Edit { item, plan, form: true, then: Some(then) });
-        self.work.go_home(slot);
+        self.edit(Edit { item, plan, form: Some(slot), then: Some(then) });
     }
 
     fn add(self: &Rc<Self>, item: &str, near: Option<At>, step: bool) {
@@ -415,7 +441,7 @@ impl Extras {
         let InputEvent::KeyDown { key, modifiers, .. } = &event.event else { return false };
         let id = item.id.as_ref();
         let Some(work) = self.work.loaded.get(id) else { return false };
-        if self.work.form.with(Option::is_some) {
+        if self.work.form_on(id) {
             // The form's own handler takes its keys.
             return false;
         }
@@ -439,7 +465,7 @@ impl Extras {
             }
             return true;
         }
-        if self.forms_open() || (matches!(key, Key::Enter) && !own) {
+        if self.forms_open(id) || (matches!(key, Key::Enter) && !own) {
             return false;
         }
         self.cursor_key(slot, id, &work, key, modifiers)
@@ -553,7 +579,7 @@ fn finding_lines(work: &Work) -> Vec<(RowKey, Line)> {
     }
     out.extend(work.findings.iter().map(|f| (RowKey::Item(f.id), Line::Finding(Box::new(f.clone())))));
     let Some(coverage) = &work.coverage else { return out };
-    out.push((RowKey::Group("coverage".into()), Line::Group(format!("What the latest review covered: {}", coverage.summary_label()))));
+    out.push((RowKey::Group("coverage".into()), Line::Group(format!("Latest review: {}", coverage.summary_label()))));
     let mut rows: Vec<(String, String, bool)> =
         coverage.entries.iter().map(|e| (e.pass.title().to_string(), e.result_label(), false)).collect();
     rows.extend(coverage.gaps.missing_lenses.iter().map(|l| (l.title.to_string(), "not recorded".to_string(), true)));
@@ -585,27 +611,47 @@ pub(super) fn sections(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> V
         .w_full()
         .gap(1.)
     };
-    let error = extras.work.error.clone();
+    let error = error_line(slot, &extras, &id, Place::Top);
     column()
         .w_full()
         .gap(2.)
+        .child(error)
         .child(list("obligations", obligation_lines))
         .child(list("plan-steps", step_lines))
         .child(list("findings", |work, _| finding_lines(work)))
-        .child(switch_or_none(
-            move || error.get(),
-            move |message, _| {
-                (!message.is_empty()).then(|| {
-                    text(message)
-                        .id(slot.id("work-error"))
-                        .selectable(true)
-                        .w_full()
-                        .text_wrap(true)
-                        .text_size(crate::theme::TEXT_SM)
-                        .text_color(tok::DANGER)
-                })
-            },
-        ))
+}
+
+/// Where the item's error shows: in the open form, else under the cursor's
+/// row, else above the sections.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    Form,
+    Row(At),
+    Top,
+}
+
+fn error_line(slot: Slot, extras: &Rc<Extras>, item: &str, place: Place) -> View {
+    let (reads, of) = (extras.clone(), item.to_string());
+    switch_or_none(
+        move || {
+            let (_, message) = reads.work.error.get().filter(|(on, _)| *on == of)?;
+            reads.version.get();
+            let row = || reads.work.cursor_on(&of).filter(|at| reads.work.loaded.get(&of).is_some_and(|w| stops(&w).contains(at)));
+            let now = if reads.work.form_on(&of) { Place::Form } else { row().map_or(Place::Top, Place::Row) };
+            (now == place).then_some(message)
+        },
+        move |message: Option<String>, _| {
+            message.map(|message| {
+                text(message)
+                    .id(slot.id("work-error"))
+                    .selectable(true)
+                    .w_full()
+                    .text_wrap(true)
+                    .text_size(crate::theme::TEXT_SM)
+                    .text_color(tok::DANGER)
+            })
+        },
+    )
 }
 
 fn line_view(slot: Slot, extras: &Rc<Extras>, item: &str, key: &RowKey, line: Line) -> View {
@@ -638,7 +684,7 @@ fn line_view(slot: Slot, extras: &Rc<Extras>, item: &str, key: &RowKey, line: Li
                     .text_size(crate::theme::TEXT_XS)
                     .text_color(if missing { tok::DANGER } else { tok::TEXT_TERTIARY }),
             ),
-        Line::Form(form) => form_view(slot, extras, form),
+        Line::Form(form) => form_view(slot, extras, item, form),
         Line::Obligation(line) => obligation_view(slot, extras, item, &line, matches!(key, RowKey::Chosen(_))),
         Line::Step { line, links } => step_view(slot, extras, item, &line, links),
         Line::Finding(finding) => finding_view(slot, extras, item, &finding),
@@ -655,6 +701,7 @@ fn cursor_row(slot: Slot, extras: &Rc<Extras>, item: &str, at: At, content: View
     let lit = here.clone();
     let mounted = extras.clone();
     let name = slot.id(&at.id().to_string());
+    let error = error_line(slot, extras, item, Place::Row(at));
     column()
         .id(slot.id(&format!(
             "{}-{}",
@@ -679,6 +726,7 @@ fn cursor_row(slot: Slot, extras: &Rc<Extras>, item: &str, at: At, content: View
         })
         .child(content)
         .child(switch_or_none(here, move |on, _| on.then(&more)))
+        .child(error)
 }
 
 fn danger_chip(words: String) -> View {
@@ -917,24 +965,33 @@ fn finding_view(slot: Slot, extras: &Rc<Extras>, item: &str, finding: &ReviewFin
     })
 }
 
-fn form_view(slot: Slot, extras: &Rc<Extras>, form: Form) -> View {
-    let (keys, save, cancel) = (extras.clone(), extras.clone(), extras.clone());
+fn form_view(slot: Slot, extras: &Rc<Extras>, item: &str, form: Form) -> View {
+    let (keys, escape, save, cancel) = (extras.clone(), extras.clone(), extras.clone(), extras.clone());
+    let focus = extras.clone();
+    let error = error_line(slot, extras, item, Place::Form);
     let step = matches!(form, Form::NewStep { .. } | Form::Step(_));
     let mut out = column().id(slot.id("work-form")).w_full().gap(4.).py(4.).on_event(move |event| {
         if event.phase == EventPhase::Bubble {
             return;
         }
-        let InputEvent::KeyDown { key, modifiers, .. } = &event.event else { return };
-        match key {
-            // Shift+Enter is a new line.
-            Key::Enter if !modifiers.shift => keys.save_form(slot),
-            Key::Escape => {
-                keys.work.close_form();
-                keys.work.go_home(slot);
-            }
-            _ => return,
+        let InputEvent::KeyDown { key, .. } = &event.event else { return };
+        if *key == Key::Escape {
+            escape.work.close_form();
+            escape.work.go_home(slot);
+            event.prevent_default();
         }
-        event.prevent_default();
+    });
+    // Enter saves from the fields only: on a button it presses the button.
+    let mut fields = column().w_full().gap(4.).on_event(move |event| {
+        if event.phase == EventPhase::Bubble {
+            return;
+        }
+        let InputEvent::KeyDown { key: Key::Enter, modifiers, .. } = &event.event else { return };
+        // Shift+Enter is a new line.
+        if !modifiers.shift {
+            keys.save_form(slot);
+            event.prevent_default();
+        }
     });
     if let Form::NewObligation(at) = &form {
         out = out.child(row().gap(4.).children([(KIND_REQUIREMENT, "Requirement"), (KIND_CONSTRAINT, "Constraint")].map(|(kind, words)| {
@@ -958,7 +1015,7 @@ fn form_view(slot: Slot, extras: &Rc<Extras>, form: Form) -> View {
         })));
     }
     let words = if step { "What this step does" } else { "What must hold" };
-    out = out.child(
+    fields = fields.child(
         text_area(words, extras.work.body.clone())
             .id(slot.id("work-body-input"))
             .w_full()
@@ -967,14 +1024,16 @@ fn form_view(slot: Slot, extras: &Rc<Extras>, form: Form) -> View {
             .border(1.)
             .border_color(tok::ACCENT)
             .rounded(5.)
-            .on_mount(|node| {
-                node.focus();
+            .on_mount(move |node| {
+                if focus.work.fresh.replace(false) {
+                    node.focus();
+                }
             }),
     );
     if !step {
-        out = out.child(field_input("Section (optional)", extras.work.section.clone(), slot.id("work-section-input"), false));
+        fields = fields.child(field_input("Section (optional)", extras.work.section.clone(), slot.id("work-section-input"), false));
     }
-    out.child(
+    out.child(fields).child(error).child(
         row()
             .gap(6.)
             .child(control("Save  ↵").id(slot.id("work-save")).accessible_label("Save").on_click(move || save.save_form(slot)))

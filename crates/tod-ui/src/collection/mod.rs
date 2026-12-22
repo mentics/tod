@@ -4800,9 +4800,9 @@ impl Panels {
                 }
                 // F2 renames the item, ⌘⌫ deletes it.
                 if let InputEvent::KeyDown { key: key @ (Key::Function(2) | Key::Backspace), modifiers, .. } = &event.event
-                    && !key_saved.extras.forms_open()
                     && let Some(edit) = outline_edit::Edit::row_key(key, *modifiers)
                     && let Some(item) = key_shown().and_then(|id| inspect_more::shown_item(&key_saved, &id))
+                    && !key_saved.extras.forms_open(item.id.as_ref())
                     && key_saved.outline_editable(&item)
                 {
                     key_saved.edit_outline(edit, Some(item));
@@ -4817,7 +4817,7 @@ impl Panels {
                 }
                 let Some(item) = key_shown() else { return };
                 let found = key_saved.items.with(|items| items.iter().find(|held| held.id.as_ref() == item).cloned());
-                if key_saved.extras.forms_open() || key_saved.in_setup.get() || stuck::typing(&key_saved, slot, &item) {
+                if key_saved.extras.forms_open(&item) || key_saved.in_setup.get() || stuck::typing(&key_saved, slot, &item) {
                     return;
                 }
                 if let Some(found) = found {
