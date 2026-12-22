@@ -51,6 +51,8 @@ pub struct Facts {
     pub activity: Vec<(i64, String, bool)>,
     /// A tagged task's tag changes since it last checked, and the last check's answer.
     pub tag_check: Option<tod_core::collection::detail::TagCheck>,
+    /// The outline item's description.
+    pub description: Option<String>,
 }
 
 pub fn facts(item: &Item, items: &[Item], ctx: &Context<'_>) -> Facts {
@@ -87,7 +89,7 @@ pub fn facts(item: &Item, items: &[Item], ctx: &Context<'_>) -> Facts {
     // Newest first across every source, whatever order they came in.
     activity.sort_by(|a, b| b.0.cmp(&a.0));
     let tag_check = ctx.detail.and_then(|detail| detail.tag_check.clone());
-    Facts { fields, unpriced, links: links(item, items, ctx), obligations, held: ctx.detail.and_then(|detail| detail.held.clone()), activity, tag_check }
+    Facts { fields, unpriced, links: links(item, items, ctx), obligations, held: ctx.detail.and_then(|detail| detail.held.clone()), activity, tag_check, description: ctx.detail.and_then(|detail| detail.description.clone()) }
 }
 
 fn link(label: &str, other: &Item) -> Link {

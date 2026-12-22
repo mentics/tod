@@ -451,6 +451,11 @@ its workflow run, and `tod://` links and the palette still find it by ticket ID.
 
 ## Agent chat
 
+The outline is edited where it is listed (`collection::outline_edit` is the dialog,
+`live_outline` its store, `tod_core::outline_edit` the rules): `N` and `⇧N` make an
+item after or in the row, `F2` renames, `D` in the inspector edits the description,
+`M` moves, `⌥` with an arrow reorders, `⌘⌫` deletes after showing what goes.
+
 Choose **Chat with an agent about this** from item details or a live outline.
 For tasks, the command is also in the palette. The source panel stays open
 and the item's chat appears in the right slot. **Sessions** expands or collapses the conversation list. Select a

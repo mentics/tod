@@ -848,6 +848,52 @@ pub(super) fn tags_section(slot: Slot, saved: &Rc<SavedCollection>, item: Item) 
 /// the change is already read live; this says whether the task has looked at
 /// it, and what the small check on it decided. Nothing for an item with no
 /// pending change and no check.
+/// An outline item's description, with Edit when it can be written here.
+pub(super) fn description_section(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
+    let facts = facts_of(saved, &item.id);
+    let editable = saved.outline_editable(&item);
+    let held = saved.clone();
+    let words = move || facts().and_then(|facts| facts.description);
+    switch_or_none(
+        move || (words().is_some(), words()),
+        move |(present, words), _| {
+            if !present && !editable {
+                return None;
+            }
+            let mut head = row().w_full().gap(8.).items_center().child(label("Description"));
+            if editable {
+                let (saved, item) = (held.clone(), item.clone());
+                head = head.child(
+                    link_button(slot.id("description-edit"), if present { "Edit" } else { "Add" }, format!("Edit the description of {}", item.name))
+                        .on_click(move || {
+                            saved.edit_outline(super::outline_edit::Edit::Describe, Some(item.clone()));
+                        }),
+                );
+            }
+            Some(column().w_full().gap(2.).child(head).children(
+                words.map(|words| crate::markdown::view(&words, &slot.id("inspector-description"), crate::theme::TEXT_SM, 400)),
+            ))
+        },
+    )
+}
+
+/// New, rename, move and delete, for an item of the outline.
+pub(super) fn outline_actions(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
+    use super::outline_edit::Edit;
+    let edits = [
+        ("inspector-new-child", "New item in it", Edit::NewChild),
+        ("inspector-rename", "Rename", Edit::Rename),
+        ("inspector-move", "Move to\u{2026}", Edit::Move),
+        ("inspector-delete", "Delete", Edit::Delete),
+    ];
+    row().mt(12.).gap(6.).flex_wrap().children(edits.into_iter().map(|(id, name, edit)| {
+        let (saved, item) = (saved.clone(), item.clone());
+        control(name).id(slot.id(id)).on_click(move || {
+            saved.edit_outline(edit, Some(item.clone()));
+        })
+    }))
+}
+
 pub(super) fn tag_check_section(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
     let facts = facts_of(saved, &item.id);
     // The last check with when it ran, as words.
