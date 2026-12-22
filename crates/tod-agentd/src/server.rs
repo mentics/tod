@@ -183,6 +183,7 @@ pub fn run(data_root: &Path) -> Result<bool> {
         watch_done_sandboxes(shared.clone());
         if !mock {
             watch_billing(shared.clone(), data_root.to_path_buf());
+            update_claude_adapter();
         }
         tod_core::db_broker::start(shared.store.clone());
         tod_core::run_transcript::spawn_capture(shared.store.clone(), report_transcript_format);
@@ -295,6 +296,19 @@ fn watch_done_sandboxes(shared: Arc<Shared>) {
     if let Err(err) = spawned {
         tracing::warn!("tod-agentd: the done-sandbox check did not start: {err}");
     }
+}
+
+/// Bring tod's own install of Claude's ACP adapter up to date, when there is
+/// one: nothing else uses it, so nobody is asked. A failure is in the log; the
+/// installed version goes on working.
+fn update_claude_adapter() {
+    std::thread::spawn(|| match tod_agent::claude_adapter::update_local_if_stale() {
+        Ok(Some(installed)) => {
+            tracing::info!("tod-agentd: updated tod's Claude adapter to {}", installed.version.as_deref().unwrap_or("an unknown version"));
+        }
+        Ok(None) => {}
+        Err(err) => tracing::error!("tod-agentd: updating tod's Claude adapter failed: {err:#}"),
+    });
 }
 
 /// Samples Blaxel's month-to-date cost every five minutes and alerts when its

@@ -299,6 +299,13 @@ fn capture_outline_inverse(conn: &Connection, m: &OutlineMutation) -> Result<Opt
                 None,
             )))
         }
+        OutlineMutation::AcceptGeneratedTicket { source_node_id, new_node_id } => {
+            copy_inverse(conn, "Accepted", *source_node_id, *new_node_id)
+        }
+        OutlineMutation::PasteManagedNodeCopy { source_node_id, new_node_id: Some(new), .. }
+        | OutlineMutation::CopyNodeSubtree { source_node_id, new_node_id: Some(new), .. } => {
+            copy_inverse(conn, "Copied", *source_node_id, *new)
+        }
         OutlineMutation::PlaceNode { node_id, parent_id, index, agent } => {
             let Some(mut back) = place_as_it_is(conn, *node_id)? else {
                 return Ok(None);
@@ -515,9 +522,20 @@ fn capture_outline_inverse(conn: &Connection, m: &OutlineMutation) -> Result<Opt
         | OutlineMutation::PasteManagedNodeCopy { .. }
         | OutlineMutation::CopyNodeSubtree { .. }
         | OutlineMutation::SetGeneratorAcceptConfig { .. }
-        | OutlineMutation::AcceptGeneratedTicket { .. }
         | OutlineMutation::SetRefreshStatus { .. } => Ok(None),
     }
+}
+
+/// Undoing a copy deletes it. `None` when there is nothing to copy.
+fn copy_inverse(conn: &Connection, verb: &str, source: Uuid, copy: Uuid) -> Result<Option<CommandEntry>> {
+    use crate::outline::DisplayTitle as _;
+    Ok(crate::outline::repos::NodeRepo::new(conn).get(source)?.map(|source| {
+        CommandEntry::new(
+            &format!("{verb} \"{}\"", source.display_title()),
+            vec![FleetMutation::Outline(OutlineMutation::DeleteNode { node_id: copy })],
+            None,
+        )
+    }))
 }
 
 /// The undo entry for a change to an obligation or a plan step, built as a

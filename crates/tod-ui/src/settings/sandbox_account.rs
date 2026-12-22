@@ -4,6 +4,7 @@
 use super::model::{Doc, Field, Item, Kind, ListSpec, Section, decode_rows, encode_rows, parse_int};
 use tod_sandbox::config::{ClaudeTokenVia, SchedulerKind};
 use std::path::Path;
+use tod_store::fleet::codex_cloud_auth;
 use tod_store::fleet::sandbox::{AuthMode, Machine, machine_settings, set_machine_settings, account_settings, command_redirects, set_account_settings, set_command_redirects, set_sign_in, sign_in_mode};
 
 #[derive(Clone, PartialEq, Default, Debug)]
@@ -20,6 +21,8 @@ pub struct Account {
     pub git_email: String,
     /// Where and how sandboxes run, and the orchestrator (`sandboxes.toml`).
     pub machine: Machine,
+    /// Sandboxes use this computer's Codex sign-in.
+    pub codex_sign_in: bool,
 }
 
 /// The stored identity, read off the UI thread.
@@ -42,6 +45,7 @@ impl Doc for Account {
             git_name: identity.as_ref().map(|i| i.name.clone()).unwrap_or_default(),
             git_email: identity.map(|i| i.email).unwrap_or_default(),
             machine: machine_settings(root),
+            codex_sign_in: codex_cloud_auth::enabled(root),
         })
     }
 
@@ -63,7 +67,21 @@ impl Doc for Account {
         if self.machine != machine_settings(root) {
             set_machine_settings(root, &self.machine).map_err(|error| format!("{error:#}"))?;
         }
-        set_command_redirects(root, &self.redirects).map(|_| ()).map_err(|error| format!("{error:#}"))
+        set_command_redirects(root, &self.redirects).map_err(|error| format!("{error:#}"))?;
+        if self.codex_sign_in != codex_cloud_auth::enabled(root) {
+            codex_cloud_auth::set_enabled(root, self.codex_sign_in).map_err(|error| format!("{error:#}"))?;
+            let Some(access) = store else { return Ok(()) };
+            access.run(|fleet, _| {
+                let sent = || {
+                    if !self.codex_sign_in {
+                        tod_store::fleet::provision::clear_cloud_codex_cached_sign_in(fleet)?;
+                    }
+                    tod_store::fleet::provision::rotate_cloud_codex_credentials(fleet)
+                };
+                sent().map(|_| ()).map_err(|error| format!("Saved, but the existing sandboxes were not all updated. {error:#}"))
+            })?;
+        }
+        Ok(())
     }
 
     fn files(root: &Path) -> Vec<std::path::PathBuf> {
@@ -314,6 +332,18 @@ pub static SECTIONS: &[Section<Account>] = &[
                 read: |a| a.machine.orchestrator_volume.clone(),
                 write: |a, v| {
                     a.machine.orchestrator_volume = v.trim().to_string();
+                    Ok(())
+                },
+            },
+            Item {
+                id: "sandbox_codex_sign_in",
+                name: "Use this computer's Codex sign-in",
+                hint: "Sandboxes get its short-lived access token, never the token that renews it.",
+                kind: Kind::Switch,
+                needs: Some((|a| !a.workspace.is_empty(), "Set a workspace first")),
+                read: |a| super::model::on_off(a.codex_sign_in),
+                write: |a, v| {
+                    a.codex_sign_in = v == "on";
                     Ok(())
                 },
             },

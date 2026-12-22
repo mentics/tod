@@ -265,3 +265,68 @@ fn a_delete_removes_the_worktree_first_and_refuses_uncommitted_work_by_name() {
     assert!(!dir.exists());
     assert!(w.tree().is_empty());
 }
+
+#[test]
+fn a_copy_takes_what_is_below_it_and_is_undone_in_one_step() {
+    let w = world();
+    let a = w.plain("A", Place::Under(w.list));
+    w.plain("A1", Place::Under(a));
+    let b = w.plain("B", Place::Under(w.list));
+    let made = copy_into(&w.fleet, a, b).unwrap();
+    assert_eq!((made.title.as_str(), made.existing), ("A", false));
+    assert_eq!(w.tree(), ["A", "  A1", "B", "  A", "    A1"]);
+    assert_eq!(read(&w.fleet, made.node).unwrap().title, "A");
+    // Into itself: the copy is not copied again.
+    copy_into(&w.fleet, a, a).unwrap();
+    assert_eq!(w.tree(), ["A", "  A", "    A1", "  A1", "B", "  A", "    A1"]);
+    w.fleet.undo_last().unwrap();
+    w.fleet.undo_last().unwrap();
+    assert_eq!(w.tree(), ["A", "  A1", "B"]);
+    copy_into(&w.fleet, a, w.list).unwrap();
+    assert_eq!(w.tree(), ["A", "  A1", "A", "  A1", "B"]);
+}
+
+#[test]
+fn a_generated_ticket_is_accepted_into_its_lists_destination() {
+    let w = world();
+    let source = w.plain("From Linear", Place::Under(w.list));
+    let into = w.plain("Mine", Place::Under(w.list));
+    let ticket = Uuid::new_v4();
+    let run = |mutation| write(&w.fleet, mutation).unwrap();
+    run(OutlineMutation::EnableCapabilities { node_id: source, capabilities: vec![Capability::Generator] });
+    run(OutlineMutation::SetGeneratorConfig {
+        node_id: source,
+        data_source_type: "linear".into(),
+        config_json: "{}".into(),
+    });
+    run(OutlineMutation::CreateManagedNode {
+        node_id: Some(ticket),
+        list_id: w.list,
+        parent_id: source,
+        title: "Fix it".into(),
+        external_id: "ABC-1".into(),
+        tags: vec![],
+        body: String::new(),
+        metadata: None,
+    });
+    let refused = accept(&w.fleet, ticket).unwrap_err().to_string();
+    assert!(refused.contains("no place for accepted ones"), "{refused}");
+    assert_eq!(crate::generated_list::shown(&w.fleet, ticket).unwrap(), None);
+    run(OutlineMutation::SetGeneratorAcceptConfig {
+        node_id: source,
+        destination_node_id: Some(into),
+        capabilities: vec![Capability::Spec],
+    });
+    assert_eq!(
+        crate::generated_list::shown(&w.fleet, ticket).unwrap(),
+        Some(crate::generated_list::Shown::Ticket { into: "Mine".into() })
+    );
+    let before = w.tree();
+    let made = accept(&w.fleet, ticket).unwrap();
+    assert!(w.tree().contains(&"  ABC-1: Fix it".to_string()), "{:?}", w.tree());
+    assert_eq!(read(&w.fleet, made.node).unwrap().ticket.as_deref(), Some("ABC-1"));
+    assert!(w.capabilities(made.node).contains(&Capability::Spec));
+    assert!(copy_into(&w.fleet, into, source).unwrap_err().to_string().contains("generator fills"));
+    w.fleet.undo_last().unwrap();
+    assert_eq!(w.tree(), before);
+}

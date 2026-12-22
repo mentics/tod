@@ -1046,6 +1046,7 @@ mod tests {
 
         fleet
             .enqueue_outline(tod_store::outline::OutlineMutation::PasteManagedNodeCopy {
+                new_node_id: None,
                 source_node_id: managed_id,
                 list_id,
                 parent_id: Some(outside_id),
@@ -1115,6 +1116,7 @@ mod tests {
 
         fleet
             .enqueue_outline(tod_store::outline::OutlineMutation::PasteManagedNodeCopy {
+                new_node_id: None,
                 source_node_id: managed_id,
                 list_id,
                 parent_id: Some(outside_id),
@@ -1173,6 +1175,7 @@ mod tests {
     ) -> Uuid {
         fleet
             .enqueue_outline(tod_store::outline::OutlineMutation::PasteManagedNodeCopy {
+                new_node_id: None,
                 source_node_id,
                 list_id,
                 parent_id: Some(target_parent_id),

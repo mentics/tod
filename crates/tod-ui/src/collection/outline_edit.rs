@@ -28,6 +28,10 @@ pub(crate) trait OutlineStore {
     /// when it was made.
     fn move_into(&self, id: Uuid, target: Uuid) -> Job<Vec<AffectedLocation>>;
     fn step(&self, id: Uuid, step: Step) -> Job<Vec<AffectedLocation>>;
+    /// Copy an item, with what is below it, into another.
+    fn copy_into(&self, id: Uuid, target: Uuid) -> Job<Created>;
+    /// Copy a generated ticket to where its list puts accepted ones.
+    fn accept(&self, id: Uuid) -> Job<Created>;
     fn delete_impact(&self, id: Uuid) -> Job<Impact>;
     /// Each step of the removal is said on `progress` as it starts.
     fn delete(&self, shown: Impact, progress: tokio::sync::mpsc::UnboundedSender<String>) -> Job<()>;
@@ -44,6 +48,12 @@ pub(crate) enum Edit {
     Describe,
     Move,
     Delete,
+    /// Remember the item, for Paste.
+    Copy,
+    /// Copy the remembered item into this one.
+    Paste,
+    /// Accept a generated ticket.
+    Accept,
     Step(Step),
 }
 
@@ -57,6 +67,9 @@ impl Edit {
             "describe-item" => Self::Describe,
             "move-item" => Self::Move,
             "delete-item" => Self::Delete,
+            "copy-item" => Self::Copy,
+            "paste-item" => Self::Paste,
+            "accept-ticket" => Self::Accept,
             _ => return None,
         })
     }
@@ -70,6 +83,8 @@ impl Edit {
                 if modifiers.shift { Self::NewChild } else { Self::New }
             }
             Key::Character(c) if plain && c.eq_ignore_ascii_case("m") => Self::Move,
+            Key::Character(c) if primary && !modifiers.alt && !modifiers.shift && c.eq_ignore_ascii_case("c") => Self::Copy,
+            Key::Character(c) if primary && !modifiers.alt && !modifiers.shift && c.eq_ignore_ascii_case("v") => Self::Paste,
             Key::Function(2) if plain => Self::Rename,
             Key::Backspace | Key::Delete if primary && !modifiers.alt => Self::Delete,
             Key::ArrowUp if modifiers.alt && !primary => Self::Step(Step::Up),
@@ -127,6 +142,8 @@ pub(super) struct Editor {
     /// Shows an item, once the list has it.
     show: Rc<dyn Fn(&str)>,
     waiting: Rc<RefCell<Option<String>>>,
+    /// The item Copy remembered, and its name.
+    copied: RefCell<Option<(Uuid, String)>>,
     _arrivals: zgx::reactive::Effect,
 }
 
@@ -205,6 +222,7 @@ impl Editor {
             clear,
             show,
             waiting,
+            copied: Default::default(),
             _arrivals: arrivals,
         })
     }
@@ -252,8 +270,8 @@ impl Editor {
             Err(error) => return (self.say)(format!("{} cannot be edited: its id cannot be read. {error}", item.name)),
         };
         let name = item.name.to_string();
-        if item.kind == "Outline" && !matches!(edit, Edit::New | Edit::NewChild) {
-            return (self.say)("An outline itself cannot be renamed, moved or deleted.".into());
+        if item.kind == "Outline" && !matches!(edit, Edit::New | Edit::NewChild | Edit::Paste) {
+            return (self.say)("An outline itself cannot be renamed, moved, copied or deleted.".into());
         }
         match edit {
             Edit::New if item.kind != "Outline" => {
@@ -291,6 +309,19 @@ impl Editor {
             Edit::Step(step) => {
                 self.take_step(id, name, step);
             }
+            Edit::Copy => {
+                (self.say)(format!("Copied {name}. Paste puts a copy in the item you select."));
+                self.copied.replace(Some((id, name)));
+            }
+            Edit::Paste => {
+                let Some((source, what)) = self.copied.borrow().clone() else {
+                    return (self.say)("Nothing is copied. Copy an item first.".into());
+                };
+                self.make_copy(self.store.copy_into(source, id), format!("Could not paste {what} into {name}."), None);
+            }
+            Edit::Accept => {
+                self.make_copy(self.store.accept(id), format!("Could not accept {name}."), Some("Accepted"));
+            }
         }
     }
 
@@ -304,6 +335,22 @@ impl Editor {
                     (me.clear)(left, "Move", &named, Box::new(move || again.take_step(id, name, step)));
                 }
                 Err(error) => (me.say)(format!("Could not move {name}. {error}")),
+            }
+        });
+    }
+
+    /// Run a write that makes a copy, then show the copy.
+    fn make_copy(self: &Rc<Self>, job: Job<Created>, failed: String, done: Option<&'static str>) {
+        let me = self.clone();
+        self.tasks.spawn(async move {
+            match job.await {
+                Ok(made) => {
+                    if let Some(done) = done {
+                        (me.say)(format!("{done} {}.", made.title));
+                    }
+                    me.show_when_there(made.node.to_string());
+                }
+                Err(error) => (me.say)(format!("{failed} {error}")),
             }
         });
     }
@@ -936,6 +983,10 @@ mod tests {
         assert_eq!(Edit::row_key(&Key::Function(2), none), Some(Edit::Rename));
         assert_eq!(Edit::row_key(&Key::ArrowRight, alt), Some(Edit::Step(Step::In)));
         assert_eq!(Edit::row_key(&Key::Backspace, none), None);
+        let primary = Modifiers { meta: cfg!(target_os = "macos"), control: !cfg!(target_os = "macos"), ..none };
+        assert_eq!(Edit::row_key(&Key::Character("c".into()), primary), Some(Edit::Copy));
+        assert_eq!(Edit::row_key(&Key::Character("v".into()), primary), Some(Edit::Paste));
+        assert_eq!(Edit::row_key(&Key::Character("c".into()), none), None);
         assert_eq!(Edit::row_key(&Key::ArrowUp, none), None);
     }
 }

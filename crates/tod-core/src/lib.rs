@@ -78,6 +78,7 @@ pub mod incident;
 pub mod tag_change;
 pub mod incoming;
 pub mod generated_list;
+pub mod guidance_view;
 pub mod generator;
 pub mod generator_refresh;
 pub mod install;

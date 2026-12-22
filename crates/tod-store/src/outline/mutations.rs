@@ -487,6 +487,9 @@ pub enum OutlineMutation {
     /// but is no longer `managed` — title/tags/body become user-editable.
     PasteManagedNodeCopy {
         source_node_id: Uuid,
+        /// The copy's id, chosen up front: only then can it be undone, or
+        /// shown when it is there.
+        new_node_id: Option<Uuid>,
         list_id: Uuid,
         parent_id: Option<Uuid>,
         ordinal: i32,
@@ -497,6 +500,9 @@ pub enum OutlineMutation {
     /// `copy_capabilities` for what it deliberately starts without.
     CopyNodeSubtree {
         source_node_id: Uuid,
+        /// The copy's id, chosen up front: only then can it be undone, or
+        /// shown when it is there.
+        new_node_id: Option<Uuid>,
         list_id: Uuid,
         parent_id: Option<Uuid>,
         ordinal: i32,
@@ -1187,15 +1193,17 @@ impl OutlineMutation {
             }
             OutlineMutation::PasteManagedNodeCopy {
                 source_node_id,
+                new_node_id,
                 list_id,
                 parent_id,
                 ordinal,
             } => {
                 guard_not_in_generator_subtree(conn, *parent_id)?;
-                paste_managed_node_copy(conn, *source_node_id, *list_id, *parent_id, *ordinal)?;
+                paste_managed_node_copy(conn, *source_node_id, *new_node_id, *list_id, *parent_id, *ordinal)?;
             }
             OutlineMutation::CopyNodeSubtree {
                 source_node_id,
+                new_node_id,
                 list_id,
                 parent_id,
                 ordinal,
@@ -1205,6 +1213,7 @@ impl OutlineMutation {
                 copy_node_subtree(
                     conn,
                     *source_node_id,
+                    *new_node_id,
                     *list_id,
                     *parent_id,
                     Some(*ordinal),
@@ -2083,6 +2092,7 @@ fn update_managed_node(
 fn paste_managed_node_copy(
     conn: &Connection,
     source_node_id: Uuid,
+    new_node_id: Option<Uuid>,
     list_id: Uuid,
     parent_id: Option<Uuid>,
     ordinal: i32,
@@ -2100,7 +2110,7 @@ fn paste_managed_node_copy(
         list_id,
         parent_id,
         Some(ordinal),
-        None,
+        new_node_id,
     )?;
 
     Ok(new_root_id)
@@ -2269,6 +2279,7 @@ fn copy_capabilities(conn: &Connection, source_id: Uuid, new_id: Uuid) -> Result
 fn copy_node_subtree(
     conn: &Connection,
     source_node_id: Uuid,
+    new_node_id: Option<Uuid>,
     list_id: Uuid,
     parent_id: Option<Uuid>,
     ordinal: Option<i32>,
@@ -2305,7 +2316,7 @@ fn copy_node_subtree(
         .collect::<std::result::Result<Vec<_>, _>>()?;
     drop(stmt);
 
-    let new_id = Uuid::new_v4();
+    let new_id = new_node_id.unwrap_or_else(Uuid::new_v4);
     let base = crate::outline::slug::derive_node_slug(&source.title, None);
     let slug = crate::outline::slug::allocate_unique_slug(conn, &base, Some(new_id))?;
     node_repo.create_with_id(new_id, &slug, &source.title)?;
@@ -2332,7 +2343,7 @@ fn copy_node_subtree(
 
 
     for child_id in child_ids {
-        copy_node_subtree(conn, child_id, list_id, Some(new_id), None)?;
+        copy_node_subtree(conn, child_id, None, list_id, Some(new_id), None)?;
     }
     Ok(new_id)
 }

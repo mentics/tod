@@ -376,6 +376,75 @@ pub fn step(fleet: &FleetStore, id: Uuid, step: Step) -> Result<Vec<AffectedLoca
     place(fleet, id, parent, index)
 }
 
+/// Copy `source` and everything below it into `target` (an item, or its
+/// outline for the top level), as its first child. The copy is an item of its
+/// own: its lifecycle, plan, branch and secrets start fresh
+/// (`OutlineMutation::CopyNodeSubtree`). A generated item's copy keeps its
+/// ticket, so refreshes still reach it.
+pub fn copy_into(fleet: &FleetStore, source: Uuid, target: Uuid) -> Result<Created> {
+    let (title, generated, list, parent) = fleet.read(|conn| {
+        let found = node(conn, source)?;
+        let generators = GeneratorRepo::new(conn);
+        let generated = generators.is_managed(source)?;
+        let from = OutlineRepo::new(conn).get_entry(source)?.context("The copied item is not in an outline.")?.list_id;
+        if ListRepo::new(conn).get(target)?.is_some() {
+            ensure!(generated || from == target, "An item cannot be copied to another outline.");
+            return Ok((found.display_title(), generated, target, None));
+        }
+        let at = OutlineRepo::new(conn).get_entry(target)?.context("The item to paste it into no longer exists.")?;
+        ensure!(generated || from == at.list_id, "An item cannot be copied to another outline.");
+        ensure!(
+            !generators.is_in_generator_subtree(target)?,
+            "A generator fills that item, so nothing can be pasted into it."
+        );
+        Ok((found.display_title(), generated, at.list_id, Some(target)))
+    })?;
+    let copy = Uuid::new_v4();
+    let (source_node_id, new_node_id, list_id, parent_id, ordinal) = (source, Some(copy), list, parent, 0);
+    write(
+        fleet,
+        if generated {
+            OutlineMutation::PasteManagedNodeCopy { source_node_id, new_node_id, list_id, parent_id, ordinal }
+        } else {
+            OutlineMutation::CopyNodeSubtree { source_node_id, new_node_id, list_id, parent_id, ordinal }
+        },
+    )?;
+    Ok(Created { node: copy, title, existing: false })
+}
+
+/// Where accepting the generated ticket `id` puts its copy: the title of its
+/// list's destination. None when it is not one, or its list has no destination.
+pub fn accepts_into(conn: &Connection, id: Uuid) -> Result<Option<String>> {
+    let generators = GeneratorRepo::new(conn);
+    let Some(link) = generators.get_link(id)? else { return Ok(None) };
+    let Some(into) = generators.get_config(link.generator_node_id)?.and_then(|config| config.accept_destination_node_id)
+    else {
+        return Ok(None);
+    };
+    let into = NodeRepo::new(conn).get(into)?.context("The place its list puts accepted tickets no longer exists.")?;
+    Ok(Some(into.display_title()))
+}
+
+/// Accept a generated ticket: copy it to its list's destination, with the
+/// capabilities the list gives accepted tickets, and tell Linear (in the
+/// background) that it is up next and the user's.
+pub fn accept(fleet: &FleetStore, id: Uuid) -> Result<Created> {
+    let title = fleet.read(|conn| {
+        let found = node(conn, id)?;
+        accepts_into(conn, id)?.with_context(|| {
+            format!(
+                "{} cannot be accepted: it is not a generated ticket, or its list has no place for accepted ones (Setup).",
+                found.display_title()
+            )
+        })?;
+        Ok(found.display_title())
+    })?;
+    let copy = Uuid::new_v4();
+    write(fleet, OutlineMutation::AcceptGeneratedTicket { source_node_id: id, new_node_id: copy })?;
+    crate::linear_sync::accept(fleet, copy);
+    Ok(Created { node: copy, title, existing: false })
+}
+
 /// A worktree or sandbox a delete removes first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Location {

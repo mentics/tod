@@ -2048,6 +2048,7 @@ fn mount(
         }
         panels.set_suggestions(app.backend.as_ref().map_or_else(smoke_support::suggestions, live::Backend::suggestion_ops));
         panels.set_pull_requests(app.backend.as_ref().map_or_else(smoke_support::pull_requests, live::Backend::pull_request_ops));
+        panels.set_guidance(app.backend.as_ref().map_or_else(smoke_support::guidance, live::Backend::guidance_ops));
         panels.set_generated(app.backend.as_ref().map_or_else(smoke_support::generated, live::Backend::generated_ops));
         let told = app.clone();
         app.chat.set_opens(app.backend.as_ref().map_or_else(smoke_support::opens, live::Backend::opens));
@@ -2164,9 +2165,9 @@ fn mount(
     // A read-only window keeps its appearance for the session only: it writes nothing into the data root.
     #[cfg(feature = "live")]
     let views_path = views_path.filter(|_| !live::read_only());
-    let appearance_path = views_path.as_ref().map(|path| path.with_file_name("zgx-appearance.json"));
+    let appearance_path = views_path.as_ref().map(|path| path.with_file_name("appearance.json"));
     let (appearance, appearance_path) = match appearance_path {
-        Some(path) => match appearance::Appearance::load(&path) {
+        Some(path) => match renamed(&path.with_file_name("zgx-appearance.json"), &path).and_then(|()| appearance::Appearance::load(&path)) {
             Ok(loaded) => (loaded, Some(path)),
             // Never overwrite a file that could not be read: run on defaults, unsaved.
             Err(error) => {
@@ -2679,6 +2680,8 @@ fn verify_process_bundle() -> Result<(), Box<dyn std::error::Error>> {
 /// The `tod` program: its launch options, the data root, and the first window.
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let launched = chrono::Utc::now();
+    // Work that waits on git says so, rather than freeze the window.
+    tod_store::fleet::worktree::mark_current_thread_as_ui();
     // Before anything starts a thread, or the daemon, which inherits it.
     #[cfg(target_os = "macos")]
     let path_problem = login_path::adopt().err();
@@ -2859,6 +2862,19 @@ fn main_window() -> WindowOptions {
     }
 }
 
+/// Keep what an older build saved at `old`, now that it is kept at `new`:
+/// moved the first time, and never over what is there.
+fn renamed(old: &Path, new: &Path) -> std::io::Result<()> {
+    if new.exists() || !old.exists() {
+        return Ok(());
+    }
+    if let Some(folder) = new.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    std::fs::rename(old, new)
+        .map_err(|error| std::io::Error::new(error.kind(), format!("Could not move {} to {}: {error}", old.display(), new.display())))
+}
+
 /// `log/tod.log` in the data root, as every process of tod reads it. A read-only run
 /// and the smoke test write nothing there.
 fn start_log(launch: &Launch, root: &Path) -> Result<(), String> {
@@ -2950,11 +2966,14 @@ fn prepare(
         zgx_script::inspect::prepare();
     }
     let chat_state = launch.chat_state.clone().unwrap_or_else(|| match (&data_root, scratch) {
-        (Some(root), _) => root.join("zgx-chats"),
+        (Some(root), _) => root.join("chat-panel"),
         // The smoke test's conversations are part of its scratch data.
-        (None, Some(scratch)) => scratch.join("zgx-chats"),
+        (None, Some(scratch)) => scratch.join("chat-panel"),
         (None, None) => path.with_extension("chats"),
     });
+    if let (Some(root), false) = (&data_root, launch.read_only) {
+        renamed(&root.join("zgx-chats/panel-state"), &root.join("chat-panel/panel-state"))?;
+    }
     let views_path = data_root
         .as_ref()
         .map_or_else(|| path.with_extension("views.json"), |root| root.join("zgx-views.json"));
@@ -4391,6 +4410,7 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     app.collections.as_ref().unwrap().smoke_decision(ui, view, 1);
     app.collections.as_ref().unwrap().smoke_suggestions(ui, view, 1, &smoke_support::id(smoke_support::GRANDCHILD));
     app.collections.as_ref().unwrap().smoke_pull_requests(ui, view, 1);
+    app.collections.as_ref().unwrap().smoke_guidance(ui, view, 1);
     app.collections.as_ref().expect("collections").open_item(&smoke_support::id(smoke_support::CHILD_B));
     ui.prepare_frame();
     app.collections.as_ref().unwrap().smoke_generated(ui, view, 1);

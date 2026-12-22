@@ -16,10 +16,21 @@ impl Doc for TodSettings {
             .map_err(|error| format!("Could not read the settings. {error:#}"))
     }
 
-    fn save(&self, root: &Path, _store: &super::model::Store) -> Result<(), String> {
+    fn save(&self, root: &Path, store: &super::model::Store) -> Result<(), String> {
         let paths = TodPaths::at(root);
+        let order_was = <Self as Doc>::load(root, store)?.agent_provider_order;
         TodSettings::save(self, &paths).map_err(|error| format!("{error:#}"))?;
-        self.sync_treehouse_config(&paths).map_err(|error| format!("Saved, but Treehouse's own settings could not be updated. {error:#}"))
+        self.sync_treehouse_config(&paths).map_err(|error| format!("Saved, but Treehouse's own settings could not be updated. {error:#}"))?;
+        // Tasks already running in the cloud have their own copy of the order.
+        if self.agent_provider_order != order_was
+            && let Some(access) = store
+        {
+            access.run(|fleet, root| {
+                tod_core::cloud_sync::refresh_cloud_agent_settings(fleet, root)
+                    .map_err(|error| format!("Saved here, but not every cloud task has the new order. {error:#}"))
+            })?;
+        }
+        Ok(())
     }
 
     fn files(root: &Path) -> Vec<PathBuf> {

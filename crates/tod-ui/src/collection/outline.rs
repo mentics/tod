@@ -107,6 +107,7 @@ impl OutlinePanel {
             pull_requests: Default::default(),
             confusing: Default::default(),
             generated: Default::default(),
+            guidance: Default::default(),
             editor: Default::default(),
             runtime: cx.ui.runtime.clone(),
         });

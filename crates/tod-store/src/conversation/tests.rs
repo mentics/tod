@@ -595,6 +595,7 @@ fn every_mutation() -> Vec<(M, Option<ActionKind>)> {
         ),
         (
             M::PasteManagedNodeCopy {
+                new_node_id: None,
                 source_node_id: id(),
                 list_id: id(),
                 parent_id: None,

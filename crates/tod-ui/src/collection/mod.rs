@@ -5,6 +5,7 @@ pub(crate) mod incidents;
 pub(crate) mod notices;
 pub(crate) mod confusing;
 pub(crate) mod generated;
+pub(crate) mod guidance;
 pub(crate) mod open_work;
 pub(crate) mod runner;
 pub(crate) mod shepherd;
@@ -225,6 +226,8 @@ struct SavedCollection {
     confusing: confusing::Hook,
     /// A generated list: how it stands, and refreshing it.
     generated: generated::Hook,
+    /// A task's guidance.
+    guidance: guidance::Hook,
     /// Creates, renames, moves and deletes items (`outline_edit`).
     editor: RefCell<Option<Rc<outline_edit::Editor>>>,
     runtime: Runtime,
@@ -3775,7 +3778,7 @@ fn inspect_body(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
     }
     if !activity {
         body = body
-            .child(generated::section(slot, saved, &item.id))
+            .child(generated::section(slot, saved, &item))
             .child(inspect_more::tags_section(slot, saved, item.clone()))
             .child(inspect_more::tag_check_section(slot, saved, item.clone()));
     }
@@ -3808,6 +3811,7 @@ fn inspect_body(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> View {
             .child(inspect_more::obligations_section(slot, saved, item.clone()))
             .child(inspect_more::product_section(slot, saved, item.clone()))
             .child(suggestions::section(slot, saved, &item.id))
+            .child(guidance::section(slot, saved, &item.id))
             .child(inspect_more::activity_section(slot, saved, item.clone()));
         // What is set on the task: capabilities, files, branch, state.
         saved.in_setup.set(false);
@@ -4011,6 +4015,7 @@ impl Panels {
             pull_requests: Default::default(),
             confusing: Default::default(),
             generated: Default::default(),
+            guidance: Default::default(),
             editor: Default::default(),
             runtime: cx.ui.runtime.clone(),
         });
@@ -4208,6 +4213,11 @@ impl Panels {
     /// How a task's shell, editor, code and agent session are opened, and where that is told.
     pub(crate) fn set_open_work(&self, opens: open_work::Opens, toast: Rc<dyn Fn(String)>) {
         *self.saved.open_work.borrow_mut() = Some(open_work::Shared::new(&self.saved, opens, toast));
+    }
+
+    /// How the inspector shows and changes a task's guidance.
+    pub(crate) fn set_guidance(&self, ops: guidance::Ops) {
+        *self.saved.guidance.borrow_mut() = Some(guidance::Shared::new(&self.saved, ops));
     }
 
     /// How the inspector shows a generated list and has it refreshed.
@@ -5317,6 +5327,22 @@ impl Panels {
         assert_eq!(log.first().map(String::as_str), Some("load Linked"), "only the linked ones are read unasked: {log:?}");
         assert_eq!(log.iter().filter(|did| did.starts_with("send")).collect::<Vec<_>>(), ["send labels bug, open true, reviewer ann"]);
         assert_eq!(log.last().map(String::as_str), Some("load AllOpen again"));
+    }
+
+    /// Smoke check for a task's guidance (`smoke_support::guidance`): Remove
+    /// takes its row away, and Add puts it back from the list.
+    pub fn smoke_guidance(&self, ui: &mut zgx::widgets::Ui, view: &ViewHandle, slot: crate::shell::layout::SlotId) {
+        let slot = Slot(slot);
+        ui.prepare_frame();
+        assert!(view.find(&slot.id("guidance-0")).is_some(), "what is selected is shown");
+        smoke_click(ui, view, slot, &slot.id("guidance-0-remove"));
+        ui.prepare_frame();
+        assert!(view.find(&slot.id("guidance-0")).is_none(), "Remove takes it away");
+        smoke_click(ui, view, slot, &slot.id("guidance-add"));
+        ui.prepare_frame();
+        smoke_click(ui, view, slot, &format!("{}-skill sql", slot.id("guidance-add")));
+        ui.prepare_frame();
+        assert!(view.find(&slot.id("guidance-0")).is_some(), "Add puts it back");
     }
 
     /// Smoke check for a generated list (`smoke_support::generated`, on the item

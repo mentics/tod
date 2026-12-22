@@ -669,10 +669,46 @@ pub fn pull_requests() -> crate::collection::pull_requests::Ops {
     }
 }
 
+/// `GRANDCHILD`'s guidance, kept in memory: one skill, selected.
+pub fn guidance() -> crate::collection::guidance::Ops {
+    use crate::collection::guidance::Act;
+    use tod_core::guidance_view::GuidanceView;
+    let task = id(GRANDCHILD).parse::<Uuid>().expect("a smoke item's id is a uuid");
+    let selected = Rc::new(std::cell::Cell::new(true));
+    let read = selected.clone();
+    crate::collection::guidance::Ops {
+        load: Rc::new(move |node| {
+            let row = tod_store::guidance::Guidance {
+                id: Uuid::nil(),
+                node_id: node,
+                item: "sql".into(),
+                kind: "skill".into(),
+                applies: true,
+                reason: "The change writes a query".into(),
+                stage: "actual".into(),
+                change_ref: String::new(),
+                selected_by: "app".into(),
+                run_id: None,
+                created_at: 1,
+                last_selected_at: 1,
+                removed_at: None,
+                removed_by: None,
+            };
+            let (rows, addable) = if read.get() { (vec![row], vec![]) } else { (vec![], vec![("skill".to_string(), "sql".to_string())]) };
+            let found = (node == task).then_some(GuidanceView { rows, addable, has_run: true });
+            Box::pin(async move { Ok(found) })
+        }),
+        act: Rc::new(move |_, act| {
+            selected.set(matches!(act, Act::Add { .. }));
+            Box::pin(async { Ok(()) })
+        }),
+    }
+}
+
 /// One generated list, `CHILD_B`, whose last refresh failed; one asked for only
 /// starts. Any other item is refused as the app refuses it.
 pub fn generated() -> crate::collection::generated::Ops {
-    use tod_core::generated_list::{GeneratedList, Refresh};
+    use tod_core::generated_list::{GeneratedList, Refresh, Shown};
     let log = doubles().generated_log;
     let list = id(CHILD_B).parse::<Uuid>().expect("a smoke item's id is a uuid");
     let started = log.clone();
@@ -683,7 +719,7 @@ pub fn generated() -> crate::collection::generated::Ops {
             } else {
                 Refresh::Running { here: true }
             };
-            let found = (node == list).then(|| GeneratedList { source: Some("Linear".into()), items: 2, refresh, at: Some(1) });
+            let found = (node == list).then(|| Shown::List(GeneratedList { source: Some("Linear".into()), items: 2, refresh, at: Some(1) }));
             Box::pin(async move { Ok(found) })
         }),
         refresh: Rc::new(move |node| {

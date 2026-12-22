@@ -26,6 +26,25 @@ pub struct GeneratedList {
     pub at: Option<i64>,
 }
 
+/// What the inspector says about an item's part in a generated list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Shown {
+    List(GeneratedList),
+    /// A ticket its list can hand over: accepting it copies it into `into`.
+    Ticket { into: String },
+}
+
+/// None when `node` is neither a generated list nor a ticket to accept.
+pub fn shown(fleet: &FleetStore, node: Uuid) -> Result<Option<Shown>, String> {
+    if let Some(list) = load(fleet, node)? {
+        return Ok(Some(Shown::List(list)));
+    }
+    fleet
+        .read(|conn| crate::outline_edit::accepts_into(conn, node))
+        .map(|into| into.map(|into| Shown::Ticket { into }))
+        .map_err(|error| format!("Could not read whether this ticket can be accepted: {error:#}"))
+}
+
 /// None when `node` is not a generated list.
 pub fn load(fleet: &FleetStore, node: Uuid) -> Result<Option<GeneratedList>, String> {
     fleet

@@ -7,6 +7,7 @@
 //! and the workflow editor (`lifecycle_settings`).
 
 pub mod command_keys;
+pub mod claude_adapter;
 pub mod golden_refresh;
 mod blaxel_check;
 mod cloud_vms;
@@ -265,13 +266,26 @@ pub fn register(shell: &Shell, cx: &mut WindowContext, root: PathBuf, access: Op
     );
 
     let m = tod.clone();
+    let checks = access.is_some();
+    let adapter = claude_adapter::Adapter::new(cx, tod_store::install::claude_adapter_dir());
     page(
         "Agents",
         "Agents",
         "Which agents do the work, and how many at once. A task or a workflow step can override the agent.",
-        keywords("provider model effort claude codex sessions context budget", &[tod_items::AGENTS]),
-        titles(&[tod_items::AGENTS]),
-        Rc::new(move || view::page_view(&m, tod_items::AGENTS)),
+        keywords("provider model effort claude codex sessions context budget acp adapter npm install", &[tod_items::AGENTS]),
+        with(titles(&[tod_items::AGENTS]), &["Adapters"]),
+        Rc::new(move || {
+            // It asks npm: not with no data root, as in the smoke test.
+            if checks {
+                adapter.ensure_checked();
+            }
+            column()
+                .w_full()
+                .gap(14.)
+                .child(view::page_view(&m, tod_items::AGENTS))
+                .child(section_block("Adapters", vec![card(vec![adapter.row()]).into()]))
+                .into()
+        }),
     );
     let secrets = Rc::new(secrets::Secrets::new(cx, root.clone(), access.clone()));
     let github: Model<github_tokens::Tokens> = Model::new(cx, root.clone(), access.clone());
@@ -1040,7 +1054,7 @@ mod tests {
         let sections = |page: &str| documented.iter().find(|(_, p, _)| p == page).map(|(_, _, s)| s.clone()).unwrap_or_else(|| panic!("{page} is not documented"));
         let as_strings = |titles: Vec<&'static str>| titles.into_iter().map(str::to_string).collect::<Vec<_>>();
         assert_eq!(sections("General")[..2], as_strings(titles(&[tod_items::GENERAL]))[..]);
-        assert_eq!(sections("Agents"), as_strings(titles(&[tod_items::AGENTS])));
+        assert_eq!(sections("Agents"), as_strings(with(titles(&[tod_items::AGENTS]), &["Adapters"])));
         assert_eq!(sections("Notifications")[..3], as_strings(titles(&[notifications::SECTIONS]))[..]);
         assert_eq!(sections("Locations")[1..], as_strings(titles(&[tod_items::LOCATION_SETTINGS]))[..]);
         assert_eq!(sections("Cloud sandboxes"), CLOUD_SANDBOX_SECTIONS);

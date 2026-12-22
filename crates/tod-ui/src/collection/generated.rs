@@ -6,20 +6,20 @@
 use super::{SavedCollection, Slot, control, draft::{self, Pending}, inspect_more};
 use chrono::{Datelike, TimeZone};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
-use tod_core::generated_list::GeneratedList;
+use tod_core::generated_list::Shown;
 use uuid::Uuid;
 use zgx::{compose::prelude::*, reactive::Signal, theme::tok};
 
 /// How the section and the palette reach the data root.
 #[derive(Clone)]
 pub(crate) struct Ops {
-    /// None on an item that is not a generated list.
-    pub load: Rc<dyn Fn(Uuid) -> Pending<Option<GeneratedList>>>,
+    /// None on an item that is neither a generated list nor a ticket to accept.
+    pub load: Rc<dyn Fn(Uuid) -> Pending<Option<Shown>>>,
     /// Start refreshing the list an item is, or is in, and say what was started.
     pub refresh: Rc<dyn Fn(Uuid) -> Pending<String>>,
 }
 
-type Read = Result<Option<GeneratedList>, String>;
+type Read = Result<Option<Shown>, String>;
 pub(super) type Hook = RefCell<Option<Rc<Shared>>>;
 
 struct Entry {
@@ -120,9 +120,11 @@ fn clock(at_ms: i64) -> Option<String> {
     Some(at.format(if this_year { "%b %-d, %H:%M" } else { "%b %-d %Y, %H:%M" }).to_string())
 }
 
-/// The inspector's section: nothing at all on an item that is not a generated list.
-pub(super) fn section(slot: Slot, saved: &Rc<SavedCollection>, item: &str) -> View {
-    let (Ok(node), Some(shared)) = (item.parse::<Uuid>(), saved.generated.borrow().clone()) else {
+/// The inspector's section: a generated list, or a ticket in one that can be
+/// accepted; nothing at all on any other item.
+pub(super) fn section(slot: Slot, saved: &Rc<SavedCollection>, item: &super::model::Item) -> View {
+    let ticket = item.clone();
+    let (Ok(node), Some(shared)) = (item.id.parse::<Uuid>(), saved.generated.borrow().clone()) else {
         return column();
     };
     let (reads, data, saved) = (shared.clone(), saved.clone(), saved.clone());
@@ -131,7 +133,19 @@ pub(super) fn section(slot: Slot, saved: &Rc<SavedCollection>, item: &str) -> Vi
         move |read, _| {
             let out = column().w_full().gap(6.).id(slot.id("generated")).child(inspect_more::label("Generated list"));
             let list = match read {
-                Ok(list) => list?,
+                Ok(shown) => match shown? {
+                    Shown::List(list) => list,
+                    Shown::Ticket { into } => {
+                        let (saved, ticket) = (saved.clone(), ticket.clone());
+                        return Some(
+                            out.child(crate::form::says(slot.id("generated-status"), format!("Accept copies this ticket into {into}."))).child(
+                                row().child(control("Accept").id(slot.id("generated-accept")).on_click(move || {
+                                    saved.edit_outline(super::outline_edit::Edit::Accept, Some(ticket.clone()));
+                                })),
+                            ),
+                        );
+                    }
+                },
                 Err(error) => return Some(out.child(crate::form::says(slot.id("generated-error"), error).text_color(tok::DANGER))),
             };
             let when = list.at.and_then(clock);

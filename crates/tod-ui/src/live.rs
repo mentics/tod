@@ -23,6 +23,7 @@ use tod_store::{fleet::FleetStore, lifecycle_config};
 
 mod designer;
 mod generated;
+mod guidance;
 mod improve;
 mod incidents;
 mod open_work;

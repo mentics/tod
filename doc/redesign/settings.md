@@ -67,7 +67,7 @@ The complete list, in the order the page list shows. Every page is a palette res
 | You | General | Window; Opens with; Links |
 | You | Notifications | Tell me when; Desktop notifications; Quiet hours; Desktop delivery |
 | You | Keyboard shortcuts | Pinned panels; Commands you can give a key; Views and slots; Panels; Palette commands |
-| Agents | Agents | Providers; Coding agent; Chat agent; Limits |
+| Agents | Agents | Providers; Coding agent; Chat agent; Limits; Adapters |
 | Agents | Accounts | Work tracking and code; A token for each repository or owner; Sites behind Cloudflare Access; Agents in the cloud; Storage |
 | Workspaces | Locations | Locations; Branches and worktrees; Treehouse |
 | Workspaces | Cloud sandboxes | Workspace; API key; New sandboxes; Commit author; Replaced commands; Golden sandboxes; When idle; Machine and orchestrator |
@@ -202,7 +202,7 @@ Which agents do the work, and how many at once. A task or a workflow step can ov
 | Sessions at once | Most agent sessions a batch job runs together. | 1–16; 4 | Integer field |
 | Context budget | A conversation starts a fresh session once it passes this. | 1,000 or more tokens; 100,000 | Integer field |
 | **Adapters** · advanced | *The programs tod talks to each agent through.* | | |
-| Claude adapter | Installed for tod only, or found on PATH. | Nothing to set | Button with status |
+| Claude adapter | Which one runs Claude, and whether it is the latest. Install one for tod only, which `tod-agentd` keeps up to date, or update the one everyone on this computer uses. | Nothing to set | Button with status |
 | Codex adapter | Installed for tod only, or found on PATH. | Nothing to set | Button with status |
 
 ### Accounts
@@ -272,6 +272,7 @@ Sandboxes that run tasks in the cloud. Each task gets its own.
 | Wake sandboxes with | What resumes a task that is waiting. | Orchestrator / Blaxel; Orchestrator | Segmented choice |
 | Orchestrator | The sandbox that coordinates the others. | Text; `tod-orchestrator` | Text field |
 | Orchestrator volume | Keeps its data if the sandbox is remade. | Text; None: its own disk | Text field |
+| Use this computer's Codex sign-in | Sandboxes get its short-lived access token, never the token that renews it. | On / Off; Off | Switch |
 | Give Claude its token by | The proxy keeps it out of the sandbox. | Proxy / Environment; Proxy | Segmented choice |
 
 ### Cloud VMs

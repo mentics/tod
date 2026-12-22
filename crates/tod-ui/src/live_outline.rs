@@ -41,6 +41,14 @@ impl OutlineStore for Backend {
         self.edit(move |fleet| outline_edit::move_into(fleet, id, target))
     }
 
+    fn copy_into(&self, id: Uuid, target: Uuid) -> Job<Created> {
+        self.edit(move |fleet| outline_edit::copy_into(fleet, id, target))
+    }
+
+    fn accept(&self, id: Uuid) -> Job<Created> {
+        self.edit(move |fleet| outline_edit::accept(fleet, id))
+    }
+
     fn step(&self, id: Uuid, step: Step) -> Job<Vec<AffectedLocation>> {
         self.edit(move |fleet| outline_edit::step(fleet, id, step))
     }

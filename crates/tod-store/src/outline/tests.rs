@@ -1323,6 +1323,7 @@ fn set_ticket(store: &FleetStore, node_id: Uuid, ticket: &str) {
 fn paste_copy_of(store: &FleetStore, list_id: Uuid, source: Uuid, parent: Uuid) -> Uuid {
     store
         .enqueue_outline(OutlineMutation::PasteManagedNodeCopy {
+            new_node_id: None,
             source_node_id: source,
             list_id,
             parent_id: Some(parent),
@@ -1349,6 +1350,7 @@ fn copy_node_subtree_pasted_under_itself_terminates() {
     let child = create_node_in(&store, list_id, Some(parent), "Child");
     store
         .enqueue_outline(OutlineMutation::CopyNodeSubtree {
+            new_node_id: None,
             source_node_id: parent,
             list_id,
             parent_id: Some(parent),
@@ -1687,6 +1689,7 @@ fn copying_out_a_managed_node_greys_out_the_original_and_clears_on_delete() {
 
     store
         .enqueue_outline(OutlineMutation::PasteManagedNodeCopy {
+            new_node_id: None,
             source_node_id: managed_id,
             list_id,
             parent_id: Some(outside_parent),
@@ -1779,6 +1782,7 @@ fn two_generators_sharing_an_external_id_both_grey_out_when_one_is_copied() {
 
     store
         .enqueue_outline(OutlineMutation::PasteManagedNodeCopy {
+            new_node_id: None,
             source_node_id: managed_a,
             list_id,
             parent_id: Some(outside_parent),
@@ -1874,6 +1878,7 @@ fn deleting_generator_keeps_copies_their_titles_and_tickets() {
 
     store
         .enqueue_outline(OutlineMutation::PasteManagedNodeCopy {
+            new_node_id: None,
             source_node_id: managed_id,
             list_id,
             parent_id: Some(outside_parent),
@@ -1935,6 +1940,7 @@ fn generator_state_survives_store_restart() {
     let outside_parent = create_node_in(&store, list_id, None, "Outside");
     store
         .enqueue_outline(OutlineMutation::PasteManagedNodeCopy {
+            new_node_id: None,
             source_node_id: managed_id,
             list_id,
             parent_id: Some(outside_parent),
@@ -2058,6 +2064,7 @@ fn paste_managed_node_copy_deep_copies_and_converts_to_normal() {
 
     store
         .enqueue_outline(OutlineMutation::PasteManagedNodeCopy {
+            new_node_id: None,
             source_node_id: managed_id,
             list_id,
             parent_id: Some(outside_parent),
@@ -2290,6 +2297,7 @@ fn paste_managed_node_copy_blocked_inside_generator_subtree() {
         setup_generator_with_managed_tree(&store, list_id);
 
     let result = store.enqueue_outline(OutlineMutation::PasteManagedNodeCopy {
+        new_node_id: None,
         source_node_id: managed_id,
         list_id,
         parent_id: Some(managed_id),
@@ -2566,6 +2574,7 @@ fn copy_node_subtree_copies_node_and_descendants() {
 
     store
         .enqueue_outline(OutlineMutation::CopyNodeSubtree {
+            new_node_id: None,
             source_node_id: parent_id,
             list_id,
             parent_id: None,
@@ -2604,6 +2613,7 @@ fn copy_node_subtree_copies_generator_settings_but_not_managed_children() {
 
     store
         .enqueue_outline(OutlineMutation::CopyNodeSubtree {
+            new_node_id: None,
             source_node_id: generator_id,
             list_id,
             parent_id: None,
@@ -2699,6 +2709,7 @@ fn copy_node_subtree_copies_capability_settings_and_obligations() {
 
     store
         .enqueue_outline(OutlineMutation::CopyNodeSubtree {
+            new_node_id: None,
             source_node_id: src,
             list_id,
             parent_id: None,
@@ -3052,6 +3063,7 @@ fn lifecycle_config_is_copied_with_a_subtree() {
         .unwrap();
     store
         .enqueue_outline(OutlineMutation::CopyNodeSubtree {
+            new_node_id: None,
             source_node_id: src,
             list_id,
             parent_id: None,

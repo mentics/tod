@@ -16,7 +16,7 @@ impl Backend {
         Ops {
             load: Rc::new(move |node| {
                 let access = load.fleet_access();
-                joined(load.runtime.spawn_blocking(move || access.run(|fleet, _| generated_list::load(fleet, node))))
+                joined(load.runtime.spawn_blocking(move || access.run(|fleet, _| generated_list::shown(fleet, node))))
             }),
             refresh: Rc::new(move |node| {
                 if let Err(error) = refuse_write("Refreshing the list") {
