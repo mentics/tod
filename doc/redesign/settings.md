@@ -71,6 +71,7 @@ The complete list, in the order the page list shows. Every page is a palette res
 | Agents | Accounts | Work tracking and code; A token for each repository or owner; Sites behind Cloudflare Access; Agents in the cloud; Storage |
 | Workspaces | Locations | Locations; Branches and worktrees; Treehouse |
 | Workspaces | Cloud sandboxes | Workspace; API key; New sandboxes; Commit author; Replaced commands; Golden sandboxes; When idle; Machine and orchestrator |
+| Workspaces | Cloud VMs | Sandboxes |
 | Workspaces | Databases and services | Databases; Services; Service credentials |
 | Workspaces | Environment presets | Presets |
 | Process | Workflows | none |
@@ -85,6 +86,8 @@ The complete list, in the order the page list shows. Every page is a palette res
 Workflows is the lifecycle workflow editor and Lifecycle is the focused task's lifecycle; each is its own editor and has no sections. Self-improvement is the lessons panel.
 
 **Cloud sandboxes** — *Connection* checks the sign-in on **Check** and again by itself a moment after the workspace, the way to sign in or the API key is changed (a burst of changes is one check; it runs in the background and the page keeps working). *Golden sandboxes* has a **Refresh** button that does what `tod-sandbox golden refresh` does, in the background, showing each step as it goes and the real error if one fails. *Commit as* and *Commit email* (the Commit author section) are the author of commits made in a sandbox, kept in the data root's `tod.db` (seeded once from this computer's Git name and email); both are needed, and changing them applies to sandboxes made from then on. A change goes on the data undo stack: ⌘Z puts the old author back and opens the page at that section.
+
+**Cloud VMs** — the workspace's sandboxes that tod manages, asked from Blaxel when the page opens and on **Refresh**; listing wakes none. They are in four groups, each shown only while it has one: *Golden sandboxes*, *Tasks’ sandboxes*, *Orphans* (`node-*` ones no record on this computer names, over 6 hours old) and *Other sandboxes*. A row says the task it belongs to (**Open task** shows it), how it is billed, when it was made, and its labels. **Delete…** is only on a task's own sandbox and an orphan; every other row says why not, since a teammate's sandbox looks like one no task here uses. Deleting asks first, with what it does: a task gets a new sandbox when it next has work, its commits are pushed and its uncommitted changes saved first (which may wake it), and a running task is stopped (**Stop and delete**). A delete that fails deletes nothing, shows the error, and only then offers to lose the uncommitted changes. The rules are `tod_core::cloud_vms`.
 
 ## Controls
 
@@ -270,6 +273,15 @@ Sandboxes that run tasks in the cloud. Each task gets its own.
 | Orchestrator | The sandbox that coordinates the others. | Text; `tod-orchestrator` | Text field |
 | Orchestrator volume | Keeps its data if the sandbox is remade. | Text; None: its own disk | Text field |
 | Give Claude its token by | The proxy keeps it out of the sandbox. | Proxy / Environment; Proxy | Segmented choice |
+
+### Cloud VMs
+
+The workspace’s sandboxes: how each is billed, and the task it belongs to. Looking wakes none.
+
+| Setting | What it does | Value; default | Control |
+|---|---|---|---|
+| **Sandboxes** |  | | |
+| Each sandbox | Its task, billing, age and labels. | Nothing to set | **Open task** and **Delete…** buttons |
 
 ### Databases and services
 

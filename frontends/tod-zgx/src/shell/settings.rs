@@ -145,7 +145,7 @@ const GROUPS: [&str; 5] = ["You", "Agents", "Workspaces", "Process", "Data"];
 /// The pages in the order the page list shows them within each group
 /// (`doc/redesign/settings.md`, "Pages and sections", which the smoke test
 /// checks this against); a page not named here comes last.
-pub const PAGE_ORDER: [&str; 18] = [
+pub const PAGE_ORDER: [&str; 19] = [
     "Appearance",
     "General",
     "Notifications",
@@ -154,6 +154,7 @@ pub const PAGE_ORDER: [&str; 18] = [
     "Accounts",
     "Locations",
     "Cloud sandboxes",
+    "Cloud VMs",
     "Databases and services",
     "Environment presets",
     "Workflows",
