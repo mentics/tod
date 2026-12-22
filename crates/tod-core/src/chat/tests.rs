@@ -645,6 +645,20 @@ fn confusing_words_go_to_the_session_that_read_the_request_or_become_a_lesson() 
     use tod_store::{decisions::NewDecision, triage};
     let fx = fixture();
     let (host, agent) = host(&fx);
+    // (The session reads the request in the task's files.)
+    fx.fleet
+        .enqueue_outline(tod_store::OutlineMutation::EnableCapabilities { node_id: fx.node, capabilities: vec![tod_store::outline::Capability::Files] })
+        .unwrap();
+    let place = tod_store::fleet::FilesPlace {
+        id: Uuid::new_v4().to_string(),
+        name: "here".into(),
+        repo: Some(fx.root.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let place_id = Some(place.id.clone());
+    fx.fleet.enqueue(tod_store::fleet::FleetMutation::SaveFilesPlace { place }).unwrap();
+    fx.fleet.enqueue(tod_store::fleet::FleetMutation::SetNodeFilesPlace { node_id: fx.node.to_string(), place_id }).unwrap();
+    fx.fleet.writer().flush().unwrap();
     let ask = |question: &str| -> Uuid {
         let command = InterviewCommand::AskDecision {
             node_id: fx.node,
