@@ -344,18 +344,10 @@ The dev-only inspection socket (`driver.rs`, feature `agent-socket`) lets an
 agent drive the window by its element tree. The `tod-agentd` socket carries
 application commands and state changes for the app and the CLI.
 
-The app this one replaced (GPUI) is unbuilt source in
-[crates/deprecated/](../crates/deprecated/README.md), kept to port from.
+Conventions that every view follows are in the
+[visual language](redesign/visual-language.md); each style is implemented once.
 
-Conventions that every view follows: styles come from
-`doc/ui-style-guide.yaml` and are implemented once each; dynamic text is
-selectable; list-shaped views converge on one item-list component
-(`doc/ui/item-list.md`); text fields never trap keyboard navigation
-(navigation mode and edit mode); multi-column surfaces move focus with
-Left/Right or Ctrl+Left/Right. Every user-facing lifecycle action records a
-journey event with a snapshot of the buttons that were on screen.
-
-For the next desktop UI, menus, keyboard shortcuts, and command search should
+Menus, keyboard shortcuts, and command search should
 dispatch the same UI action for a given intent. Give navigation, text editing,
 and dialogs their own focus rules and restore focus to the originating control
 after dismissal. The keyboard acceptance path is finding a task, invoking a

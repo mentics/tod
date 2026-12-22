@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex};
 use std::time::SystemTime;
 
 use tracing::field::{Field, Visit};
@@ -180,33 +180,8 @@ impl LogRing {
             .collect()
     }
 
-    /// Warnings and errors with `seq >= since` (the unread count).
-    pub fn unread_since(&self, since: u64) -> usize {
-        self.entries
-            .iter()
-            .filter(|e| e.seq >= since && e.level >= Level3::Warn)
-            .count()
-    }
-
-    /// Errors only, same rule.
-    pub fn unread_errors_since(&self, since: u64) -> usize {
-        self.entries
-            .iter()
-            .filter(|e| e.seq >= since && e.level == Level3::Error)
-            .count()
-    }
-
     pub fn next_seq(&self) -> u64 {
         self.next_seq
-    }
-
-    /// Errors with `seq >= since` that nobody has been told about.
-    pub fn unnotified_errors_since(&self, since: u64) -> Vec<LogEntry> {
-        self.entries
-            .iter()
-            .filter(|e| e.seq >= since && e.level == Level3::Error && !e.notified)
-            .cloned()
-            .collect()
     }
 
     pub fn len(&self) -> usize {
@@ -264,19 +239,6 @@ fn write_to_file(level: Level3, source: LogSource, message: &str) {
     }
 }
 
-/// Record something the user has just been shown (an error toast): it is in
-/// the log, but must not raise a toast of its own.
-pub fn record_notified(level: Level3, source: LogSource, message: impl Into<String>) {
-    let message = message.into();
-    write_to_file(level, source, &message);
-    with_ring(|ring| ring.push_with(level, source, message, true));
-}
-
-/// Errors from `since` on that still need a toast.
-pub fn unnotified_errors_since(since: u64) -> Vec<LogEntry> {
-    RING.lock().unwrap_or_else(|e| e.into_inner()).unnotified_errors_since(since)
-}
-
 pub fn clear() {
     with_ring(|ring| ring.clear());
 }
@@ -292,12 +254,6 @@ pub fn generation() -> u64 {
 
 pub fn next_seq() -> u64 {
     RING.lock().unwrap_or_else(|e| e.into_inner()).next_seq()
-}
-
-/// (warnings and errors, errors) with `seq >= since`.
-pub fn unread_since(since: u64) -> (usize, usize) {
-    let ring = RING.lock().unwrap_or_else(|e| e.into_inner());
-    (ring.unread_since(since), ring.unread_errors_since(since))
 }
 
 /// A tracing layer feeding WARN and ERROR events into the ring.
@@ -444,128 +400,6 @@ pub fn drain_problems(tail: &mut tod_problems::Tail) -> std::io::Result<usize> {
     Ok(problems.len())
 }
 
-static PROBLEM_TAIL_STARTED: OnceLock<()> = OnceLock::new();
-
-/// Start the thread that follows `<data root>/problems` (once), every 3 seconds.
-pub fn start_problem_tail(data_root: PathBuf) {
-    if PROBLEM_TAIL_STARTED.set(()).is_err() {
-        return;
-    }
-    let spawned = std::thread::Builder::new().name("problem-tail".into()).spawn(move || {
-        let mut tail = tod_problems::Tail::new(&data_root);
-        loop {
-            if let Err(err) = drain_problems(&mut tail) {
-                record(
-                    Level3::Error,
-                    LogSource::App,
-                    format!("could not read the problem log in {}: {err}", data_root.display()),
-                );
-            }
-            std::thread::sleep(std::time::Duration::from_secs(3));
-        }
-    });
-    if let Err(err) = spawned {
-        record(Level3::Error, LogSource::App, format!("could not start the problem-log tail: {err}"));
-    }
-}
-
-/// How long a repeated error stays folded into its earlier toast.
-pub const TOAST_REPEAT_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// Decides which errors raise a toast: the same source and message within
-/// [`TOAST_REPEAT_WINDOW`] is one toast, and the toast that does appear says
-/// how many were folded into it.
-#[derive(Default)]
-pub struct ToastGate {
-    cursor: u64,
-    seen: std::collections::HashMap<(&'static str, String), std::time::Instant>,
-}
-
-/// The toast's words for a logged message: its first line, and for a failure
-/// that carries causes (`cloud_jobs::describe`: a title, then each cause, then
-/// what to do) the first cause too, since the title alone ("Reset environment
-/// failed") names nothing; the rest is in the task panel and the log.
-pub fn toast_summary(message: &str) -> String {
-    let mut lines = message.lines().map(str::trim).filter(|l| !l.is_empty());
-    let first = lines.next().unwrap_or("").to_string();
-    match lines.next() {
-        Some(cause) => {
-            let more = lines.next().is_some();
-            let cause: String = cause.chars().take(160).collect();
-            format!("{first}: {cause}{}", if more { " (more in the log panel)" } else { "" })
-        }
-        None => first,
-    }
-}
-
-impl ToastGate {
-    /// Toast texts for `entries` (new errors, oldest first), at time `now`.
-    pub fn texts(&mut self, entries: &[LogEntry], now: std::time::Instant) -> Vec<String> {
-        self.seen.retain(|_, at| now.duration_since(*at) < TOAST_REPEAT_WINDOW);
-        let mut order: Vec<(&'static str, String)> = Vec::new();
-        let mut counts: std::collections::HashMap<(&'static str, String), usize> = Default::default();
-        for e in entries {
-            self.cursor = self.cursor.max(e.seq + 1);
-            let key = (e.source.label(), e.message.clone());
-            if self.seen.contains_key(&key) {
-                continue; // repeat of a toast still on the books
-            }
-            let n = counts.entry(key.clone()).or_insert(0);
-            if *n == 0 {
-                order.push(key);
-            }
-            *n += 1;
-        }
-        order
-            .into_iter()
-            .map(|key| {
-                let n = counts[&key];
-                self.seen.insert(key.clone(), now);
-                let first_line = toast_summary(&key.1);
-                if n > 1 {
-                    format!("{}: {first_line} (×{n})", key.0)
-                } else {
-                    format!("{}: {first_line}", key.0)
-                }
-            })
-            .collect()
-    }
-
-    /// Where to read from next: pass to [`unnotified_errors_since`].
-    pub fn cursor(&self) -> u64 {
-        self.cursor
-    }
-}
-
-static TAIL_STARTED: OnceLock<()> = OnceLock::new();
-
-/// Start the thread that follows the daemon's log (once). It stats the file
-/// every few seconds and reads only what was appended.
-pub fn start_agentd_tail(path: PathBuf) {
-    if TAIL_STARTED.set(()).is_err() {
-        return;
-    }
-    let spawned = std::thread::Builder::new()
-        .name("agentd-log-tail".into())
-        .spawn(move || {
-            let mut tail = AgentdTail::new(path);
-            loop {
-                if let Err(err) = tail.poll() {
-                    // Surfaces in the panel itself, once per failing poll.
-                    record(
-                        Level3::Error,
-                        LogSource::App,
-                        format!("could not read the tod-agentd log {}: {err}", tail.path.display()),
-                    );
-                }
-                std::thread::sleep(std::time::Duration::from_secs(5));
-            }
-        });
-    if let Err(err) = spawned {
-        record(Level3::Error, LogSource::App, format!("could not start the tod-agentd log tail: {err}"));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -594,22 +428,6 @@ mod tests {
             .map(|e| e.message)
             .collect();
         assert_eq!(shown, ["w", "e"]);
-    }
-
-    #[test]
-    fn unread_counts_only_new_attention_entries_and_survives_clear() {
-        let mut ring = LogRing::default();
-        ring.push(Level3::Error, LogSource::App, "old".into());
-        let mark = ring.next_seq();
-        ring.push(Level3::Info, LogSource::Status, "i".into());
-        ring.push(Level3::Warn, LogSource::App, "w".into());
-        ring.push(Level3::Error, LogSource::App, "e".into());
-        assert_eq!(ring.unread_since(mark), 2);
-        assert_eq!(ring.unread_errors_since(mark), 1);
-        ring.clear();
-        assert_eq!(ring.unread_since(mark), 0);
-        ring.push(Level3::Error, LogSource::App, "after".into());
-        assert_eq!(ring.unread_since(mark), 1);
     }
 
     #[test]
@@ -667,48 +485,6 @@ mod tests {
     }
 
     #[test]
-    fn toast_summary_names_the_cause_of_a_multi_line_failure() {
-        let msg = "cloud: Reset environment failed\nthe relay did not answer\nWhat to do: try again.";
-        let text = toast_summary(msg);
-        assert!(text.contains("Reset environment failed: the relay did not answer"), "{text}");
-        assert!(text.contains("more in the log panel"), "{text}");
-        assert_eq!(toast_summary("boom"), "boom");
-    }
-
-    #[test]
-    fn toast_gate_folds_repeats_within_the_window() {
-        let mk = |seq, msg: &str| LogEntry {
-            seq,
-            at: SystemTime::now(),
-            level: Level3::Error,
-            source: LogSource::TodCli,
-            message: msg.into(),
-            notified: false,
-        };
-        let mut gate = ToastGate::default();
-        let t0 = std::time::Instant::now();
-        let first = gate.texts(&[mk(0, "boom"), mk(1, "boom"), mk(2, "other")], t0);
-        assert_eq!(first, ["tod-cli: boom (×2)", "tod-cli: other"]);
-        assert_eq!(gate.cursor(), 3);
-        // Same error soon after: folded away, no flood.
-        assert!(gate.texts(&[mk(3, "boom")], t0 + std::time::Duration::from_secs(10)).is_empty());
-        // After the window it toasts again.
-        let later = gate.texts(&[mk(4, "boom")], t0 + TOAST_REPEAT_WINDOW + std::time::Duration::from_secs(1));
-        assert_eq!(later, ["tod-cli: boom"]);
-    }
-
-    #[test]
-    fn notified_entries_never_need_a_toast() {
-        let mut ring = LogRing::default();
-        ring.push_with(Level3::Error, LogSource::App, "toast text".into(), true);
-        ring.push(Level3::Error, LogSource::TodCli, "from cli".into());
-        ring.push(Level3::Warn, LogSource::App, "warn".into());
-        let need = ring.unnotified_errors_since(0);
-        assert_eq!(need.len(), 1);
-        assert_eq!(need[0].message, "from cli");
-    }
-
-    #[test]
     fn a_tod_cli_problem_reaches_the_buffer_with_its_source() {
         let root = tod_test_util::scratch_dir(format!("tod-cli-problem-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -717,7 +493,7 @@ mod tests {
         tod_problems::report(&root, "tod-cli", tod_problems::Level::Error, Some("node-7"), "no such node").unwrap();
         let before = next_seq();
         assert_eq!(drain_problems(&mut tail).unwrap(), 1);
-        let e = unnotified_errors_since(before);
+        let e: Vec<_> = snapshot(LogFilter::All).into_iter().filter(|e| e.seq >= before).collect();
         let mine = e.iter().find(|e| e.message == "[node-7] no such node").expect("entry");
         assert_eq!(mine.source, LogSource::TodCli);
         assert_eq!(mine.level, Level3::Error);

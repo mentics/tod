@@ -19,43 +19,6 @@ pub fn wake_after_decision(fleet: &FleetStore, decision_id: Uuid) -> anyhow::Res
     crate::cloud_sync::wake_after_answer(fleet, fleet.paths().root(), &decision.node_id.to_string())
 }
 
-/// Whether the runner of `conversation_id`'s node goes on with a recorded
-/// answer by itself, so nothing may be sent to the conversation that asked:
-/// the next session the runner starts reads the answer from the store
-/// (`node_context::render_recent_answers`). Sending it too would put two
-/// agents on the node at once. An evaluator told the answer that way rejected
-/// the same unchanged work beside the runner's own evaluator, and the second
-/// rejection stopped the run as stuck (ENG-3830).
-///
-/// True for a node in the cloud (its supervisor owns every agent there), and,
-/// for a lifecycle conversation, while the node's run is at work or waits on
-/// a request. A paused, stopped or never started run does not go on by
-/// itself, and a conversation the app drives (freeform,
-/// visual design, incoming changes) is never the runner's.
-pub fn runner_takes_answer(fleet: &FleetStore, conversation_id: Uuid) -> anyhow::Result<bool> {
-    use tod_store::conversation::{ConversationRepo, TurnHost};
-    use tod_store::run_state::Phase;
-    let Some(conversation) = fleet.read(|conn| ConversationRepo::new(conn).get(conversation_id))? else {
-        return Ok(false);
-    };
-    let Some(node) = conversation.focus.node_id() else {
-        return Ok(false);
-    };
-    if crate::cloud_sync::cloud_node(fleet, &node.to_string()).is_some_and(|cloud| cloud.lost_at.is_none()) {
-        return Ok(true);
-    }
-    // Conversations the app itself drives, not the node's runner.
-    if conversation.protocol.host() == TurnHost::App {
-        return Ok(false);
-    }
-    let run = fleet.read(|conn| tod_store::run_state::get(conn, node))?;
-    Ok(run.is_some_and(|run| match run.phase {
-        Phase::Starting | Phase::Working => true,
-        Phase::Waiting => run.reason_kind == crate::run_state::kind::REQUEST,
-        Phase::Stopped | Phase::Done => false,
-    }))
-}
-
 /// "option 2 (\"per invoice\")", "\"do it Tuesday\"", or "option 1" when
 /// there is no free text and the option's own label is empty.
 pub fn describe_answer(decision: &Decision, option: Option<i64>, text: Option<&str>) -> String {

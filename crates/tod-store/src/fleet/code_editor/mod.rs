@@ -100,45 +100,6 @@ fn open_code_editor_once(
     Ok(normalize_launch_path(&cwd))
 }
 
-/// Open one file, `rel` (relative to `dir`, a node's Files directory), in
-/// the first available code editor. A file in a sandbox or a dev container
-/// opens in Zed over it.
-pub fn open_file_in_code_editor(
-    fleet: &FleetStore,
-    dir: &crate::fleet::Workdir,
-    rel: &str,
-) -> Result<()> {
-    let editor = code_editors()
-        .iter()
-        .copied()
-        .find(|editor| editor.is_available())
-        .context("no code editor found on this machine")?;
-    match dir.join(rel) {
-        crate::fleet::Workdir::Host(path) => editor
-            .open(&path)
-            .with_context(|| format!("open {} in {}", path.display(), editor.label())),
-        crate::fleet::Workdir::Container { container, path } => {
-            if editor.id() != zed::ZedEditor.id() {
-                anyhow::bail!("{path} is in dev container {container}; only Zed opens a dev container");
-            }
-            // The Files directory first, so the file lands in that window.
-            let folder = match dir {
-                crate::fleet::Workdir::Container { path: folder, .. } => folder.as_str(),
-                _ => path.as_str(),
-            };
-            zed::open_in_container(fleet.paths().root(), &container, folder, Some((&path, None)))
-                .with_context(|| format!("open {path} in dev container {container} in Zed"))
-        }
-        crate::fleet::Workdir::Sandbox { sandbox, path } => {
-            if editor.id() != zed::ZedEditor.id() {
-                anyhow::bail!("{path} is in sandbox {sandbox}; only Zed opens a sandbox");
-            }
-            zed::open_in_sandbox(fleet.paths().root(), &sandbox, &path)
-                .with_context(|| format!("open {path} in sandbox {sandbox} in Zed"))
-        }
-    }
-}
-
 /// Open `location` in `editor`. A relative path is resolved against the
 /// Files directory of `node_id`, which is also the workspace the file opens
 /// in; an absolute one opens as it is. A Files directory in a dev container

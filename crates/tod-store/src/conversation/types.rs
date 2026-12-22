@@ -187,18 +187,6 @@ impl ProtocolKind {
     pub fn works_the_findings(self) -> bool {
         matches!(self, ProtocolKind::Review | ProtocolKind::Fix | ProtocolKind::Pr)
     }
-
-    /// Whether this kind belongs to a lifecycle transition (or a state's
-    /// entry), which its conversation records as `from_state`/`to_state`.
-    pub fn has_transition(self) -> bool {
-        matches!(
-            self,
-            ProtocolKind::GateCheck
-                | ProtocolKind::OnEntry
-                | ProtocolKind::Phase
-                | ProtocolKind::Evaluate
-        )
-    }
 }
 
 impl Default for ProtocolKind {
@@ -510,12 +498,6 @@ impl Conversation {
     /// review" lookup passes over for the round's main conversation.
     pub fn is_risk_reviewer(&self) -> bool {
         self.reviewer == Some(crate::review::Reviewer::Risk)
-    }
-
-    /// What a list adds to a session for a later group of the phase's skills
-    /// (`" · skills 2"`); empty for the phase agent's own.
-    pub fn group_suffix(&self) -> String {
-        if self.skill_group == 0 { String::new() } else { format!(" \u{b7} skills {}", self.skill_group + 1) }
     }
 
     /// What the picker says beside a gate check or on-entry run: the

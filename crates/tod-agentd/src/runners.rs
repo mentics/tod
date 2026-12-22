@@ -117,6 +117,9 @@ struct Inner {
     turns: Mutex<tod_core::chat::runner::Turns>,
     /// Each node's last actor, for the journey.
     actors: Mutex<ActorTracker>,
+    /// Whose uncommitted sandbox work is due a checkpoint (`tod_core::checkpoint`).
+    checkpoints: Mutex<tod_core::checkpoint::Tracker>,
+    checkpointing: std::sync::atomic::AtomicBool,
     /// When the stale waits were last swept (ms; 0 = never), so the
     /// reconciler writes at most once per [`WAIT_SWEEP_EVERY_MS`].
     last_wait_sweep: std::sync::atomic::AtomicI64,
@@ -302,6 +305,23 @@ enum Action {
 ///   here; report it ([`Action::MovedToSandbox`]).
 /// - Desired `pause` or `stop` and a live lifecycle lease: report it, except
 ///   for a gate check, which can run independently of autopilot.
+/// How often the GitHub token is checked.
+const TOKEN_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// What to log about the token's `status`: a problem only the user can fix,
+/// when it is not the one already `said`. A check that could not ask GitHub
+/// says nothing about the token.
+fn token_problem(status: &tod_store::github_token::TokenStatus, said: &mut Option<String>) -> Option<String> {
+    use tod_store::github_token::TokenStatus;
+    if matches!(status, TokenStatus::Unverified { .. }) {
+        return None;
+    }
+    let problem = status.needs_fixing().then(|| format!("{}. {}", status.headline(), status.help()));
+    let new = problem.clone().filter(|_| *said != problem);
+    *said = problem;
+    new
+}
+
 fn decide(view: &SlotView, standing: Option<&NodeStanding>, leases: &[Lease], now: i64) -> Option<Action> {
     match view.desired {
         Desired::Unset => None,
@@ -350,6 +370,8 @@ impl Runners {
                 subscribers: Mutex::new(Vec::new()),
                 turns: Mutex::default(),
                 actors: Mutex::new(ActorTracker::default()),
+                checkpoints: Default::default(),
+                checkpointing: std::sync::atomic::AtomicBool::new(false),
                 last_wait_sweep: std::sync::atomic::AtomicI64::new(0),
                 last_stop_mismatch_log: Mutex::new((Vec::new(), 0)),
                 build_time_ms: std::sync::atomic::AtomicI64::new(0),
@@ -417,6 +439,29 @@ impl Runners {
                 this.tick();
             }
         });
+        if !crate::server::mining_only() {
+            self.watch_github_token();
+        }
+    }
+
+    /// Say so when the GitHub token is missing or GitHub refuses it: every
+    /// pull request read, gate and agent that needs GitHub fails with it.
+    /// Logged once for each change, on a thread of its own.
+    fn watch_github_token(&self) {
+        let store = tod_store::CredentialStore::from_data_root(self.inner.store.paths().root());
+        let spawned = std::thread::Builder::new().name("tod-agentd-github-token".into()).spawn(move || {
+            let mut said = None;
+            loop {
+                let status = tod_store::github_token::check(&store);
+                if let Some(problem) = token_problem(&status, &mut said) {
+                    tracing::error!("{problem}");
+                }
+                std::thread::sleep(TOKEN_CHECK_EVERY);
+            }
+        });
+        if let Err(err) = spawned {
+            tracing::error!("could not start checking the GitHub token: {err:#}");
+        }
     }
 
     fn load_saved_slots(&self) {
@@ -1114,6 +1159,39 @@ impl Runners {
         if let Err(error) = spawned {
             self.inner.mining.store(false, Release);
             tracing::error!("could not start the mining pass: {error:#}");
+        }
+    }
+
+    /// Keep the uncommitted work of a node that just turned to the user, or
+    /// has worked a while, on the remote (`tod_core::checkpoint`). Git and the
+    /// network run on a thread of their own, one pass at a time: what falls due
+    /// meanwhile stays due. What fails is logged.
+    fn checkpoint_pass(&self, standings: &HashMap<Uuid, NodeStanding>, now: i64) {
+        use std::sync::atomic::Ordering::{Acquire, Release};
+        if self.inner.checkpointing.swap(true, Acquire) {
+            return;
+        }
+        let due = self.inner.checkpoints.lock().expect("checkpoint tracker").due(standings, now);
+        if due == tod_core::checkpoint::Due::default() {
+            self.inner.checkpointing.store(false, Release);
+            return;
+        }
+        let inner = self.inner.clone();
+        let spawned = std::thread::Builder::new().name("tod-agentd-checkpoint".into()).spawn(move || {
+            struct ReleasePass<'a>(&'a std::sync::atomic::AtomicBool);
+            impl Drop for ReleasePass<'_> {
+                fn drop(&mut self) {
+                    self.0.store(false, std::sync::atomic::Ordering::Release);
+                }
+            }
+            let _pass = ReleasePass(&inner.checkpointing);
+            for failure in tod_core::checkpoint::run(&inner.store, &due) {
+                tracing::error!("{failure}");
+            }
+        });
+        if let Err(err) = spawned {
+            self.inner.checkpointing.store(false, Release);
+            tracing::error!("could not start saving uncommitted work: {err:#}");
         }
     }
 
@@ -2023,6 +2101,7 @@ impl Runners {
 
         let changes = self.inner.actors.lock().expect("actor tracker").observe(&standings);
         actor_journey::record(&changes);
+        self.checkpoint_pass(&standings, now);
 
         if errors.is_empty() { Ok(()) } else { Err(anyhow!("{}", errors.join("; "))) }
     }
@@ -2781,6 +2860,38 @@ mod tests {
 
     /// A store with one node that has Lifecycle. The media bundle is made
     /// unfindable, so starting a run fails.
+    #[test]
+    fn a_token_problem_is_said_once_until_it_changes() {
+        use tod_store::github_token::TokenStatus;
+        let mut said = None;
+        let missing = TokenStatus::Missing { keyring_problem: None };
+        let source = tod_store::credentials::CredentialBackend::EncryptedFile;
+        assert!(token_problem(&missing, &mut said).unwrap().contains("No GitHub token"));
+        assert_eq!(token_problem(&missing, &mut said), None);
+        assert_eq!(token_problem(&TokenStatus::Unverified { source, detail: "offline".into() }, &mut said), None);
+        assert_eq!(token_problem(&missing, &mut said), None, "offline is not a change");
+        assert!(token_problem(&TokenStatus::Rejected { source }, &mut said).is_some());
+        assert_eq!(token_problem(&TokenStatus::Valid { login: "a".into(), source }, &mut said), None);
+        assert!(token_problem(&missing, &mut said).is_some(), "said again after it worked");
+    }
+
+    /// Work that falls due while a pass runs is not lost: the next pass has it.
+    #[test]
+    fn work_due_a_checkpoint_waits_for_the_pass_that_runs() {
+        use std::sync::atomic::Ordering;
+        let fx = fixture();
+        let inner = &fx.runners.inner;
+        let at = |actor| HashMap::from([(fx.node, NodeStanding { node_id: fx.node, actor, deferred: None, dependency_detail: None })]);
+        let working = at(NextActor::Working { what: next_actor::Work::Runner, since: 0 });
+        let you = at(NextActor::You { why: YouReason::Paused, since: 0 });
+        fx.runners.checkpoint_pass(&working, 0);
+        assert!(!inner.checkpointing.load(Ordering::Acquire), "the first look saves nothing");
+        inner.checkpointing.store(true, Ordering::Release);
+        fx.runners.checkpoint_pass(&you, 1);
+        inner.checkpointing.store(false, Ordering::Release);
+        assert_eq!(inner.checkpoints.lock().unwrap().due(&you, 2).nodes, [fx.node]);
+    }
+
     fn fixture() -> Fixture {
         fixture_with_media(false)
     }

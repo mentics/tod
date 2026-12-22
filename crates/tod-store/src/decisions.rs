@@ -1,10 +1,10 @@
-//! Decisions: what the user answers. A structured agent (see
-//! `doc/ui/unified-view.md` "Structured agents") records a question with
+//! Decisions: what the user answers. A structured agent
+//! records a question with
 //! options and evidence links through `tod-cli decisions ask`; the user (or
 //! an agent addressing them on the user's behalf) answers it. An answer never
 //! updates or deletes a prior one — a change of mind is a new
 //! `decision_answers` row, so the log stays append-only and it is plain the
-//! user changed their mind (`doc/ui/unified-view.md` "Decisions").
+//! user changed their mind.
 
 use crate::outline::uuid_blob::{blob_to_uuid_sql, now_ms, uuid_to_blob};
 use anyhow::{Context, Result, bail};
@@ -92,8 +92,8 @@ pub const REASON_BROKEN: &str = "broken";
 /// Does not fit the other reasons.
 pub const REASON_OTHER: &str = "other";
 
-/// Every reason a decision can be asked with (`doc/ui/task-panel.md`
-/// "Requests"); mirrored by `tod_core::attention::RequestReason`, which this
+/// Every reason a decision can be asked with;
+/// mirrored by `tod_core::attention::RequestReason`, which this
 /// crate cannot depend on (policy depends on transport, never the reverse).
 pub const DECISION_REASONS: [&str; 8] = [
     REASON_INTENT,

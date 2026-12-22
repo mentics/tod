@@ -1,4 +1,3 @@
-//! Task tree model and persisted working set (sort, filter, selection).
+//! What the lifecycle states of a task are.
 
 pub mod model;
-pub mod working_set;

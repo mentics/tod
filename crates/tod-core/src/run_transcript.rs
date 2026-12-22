@@ -227,25 +227,6 @@ pub fn session_capture(
     Ok(None)
 }
 
-/// Refresh the selected session in the transcript window. A cloud mirror
-/// failure still allows a retained local copy to be read.
-pub fn refresh_session(fleet: &FleetStore, session: &AgentSession) -> Result<Option<(AgentPlatform, TranscriptRead)>> {
-    if session_platforms(session).contains(&AgentPlatform::OpenAi)
-        && let Some(node) = session_node(fleet, session)
-        && let Err(err) = crate::cloud_sync::keep_cloud_codex_rollout(fleet, &node, &session.agent_session_id)
-    {
-        if codex_path(fleet, Some(&node), &session.agent_session_id).is_none() && session.cached_transcript.is_none() {
-            return Err(err);
-        }
-        tracing::warn!("refreshing cloud transcript: {err:#}");
-    }
-    if session_needs_capture(fleet, session) {
-        session_capture(fleet, session)
-    } else {
-        Ok(None)
-    }
-}
-
 /// Record every agent session `provider` starts or resumes from now on, as
 /// soon as the agent reports its id, so its transcript can be read later.
 /// Each process that runs agents calls it on its own provider.

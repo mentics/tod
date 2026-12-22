@@ -77,9 +77,7 @@ and where things are. Act by target, never by coordinates, and use `T wait`
 rather than a pause. Take a picture of each state you check and read it yourself
 (the Read tool): text dumps are not enough.
 
-The app has no screen yet for what [switch-over.md](../../../doc/redesign/switch-over.md)
-lists under "What the old app did and the new one cannot yet", except the rows marked
-**Built**. Do those with
+What the app has no screen for is done with
 `tod-cli --data-root <root> ...`, which also reads and edits the root's data (a
 node id is a UUID: `node show <slug>`): `TOD_OPERATOR=shepherd tod-cli
 --data-root <root> runner menu <node>` prints a node's runner menu, and

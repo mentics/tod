@@ -167,7 +167,6 @@ pub mod task;
 pub mod task_setup;
 pub mod usual_actions;
 pub mod visual_design;
-pub mod workbench_layout;
 
 pub use interview::{TodPaths, set_data_root};
 

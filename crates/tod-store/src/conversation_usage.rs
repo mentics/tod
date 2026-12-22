@@ -228,13 +228,6 @@ pub struct Spent {
 }
 
 impl Spent {
-    pub fn add_turn(&mut self, micros: Option<u64>) {
-        self.turns += 1;
-        match micros {
-            Some(m) => self.micros += m,
-            None => self.unpriced_turns += 1,
-        }
-    }
 
     /// Record `turns` turns of `model` with `counts`: priced into the dollars
     /// when the model is known, else counted as unpriced with their tokens.
@@ -402,24 +395,6 @@ pub fn conversation_cost(conn: &Connection, conversation: Uuid) -> Result<Spent>
     spent_by_model(conn, "c.id = ?1", uuid_to_blob(conversation))
 }
 
-/// Each turn of a conversation that reported tokens: when it was recorded
-/// and what it cost (`None`: its model is unknown), oldest first.
-pub fn conversation_turn_costs(conn: &Connection, conversation: Uuid) -> Result<Vec<(i64, Option<u64>)>> {
-    let mut stmt = conn.prepare(
-        "SELECT u.at_ms, u.model, u.requests, u.input, u.cache_read, u.cache_write, u.output
-         FROM conversation_usage u WHERE u.conversation_id = ?1 ORDER BY u.id",
-    )?;
-    let rows = stmt.query_map(params![uuid_to_blob(conversation)], |r| {
-        Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?, counts_from(r, 2)?))
-    })?;
-    let mut out = Vec::new();
-    for row in rows {
-        let (at, model, counts) = row?;
-        out.push((at, tod_agent::price(&counts, model.as_deref()).map(|c| c.micros)));
-    }
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -518,8 +493,6 @@ mod tests {
         assert_eq!(all.label().as_deref(), Some("$7.00 + 1 unpriced"));
         assert_eq!(all.unpriced["mystery"], UnpricedModel { turns: 1, tokens: 10 });
         assert_eq!(all.sentence(), "$7.00, plus 1 turn on mystery (10 tokens) with no known price");
-        let turns = conversation_turn_costs(&conn, b).unwrap();
-        assert_eq!(turns.iter().map(|t| t.1).collect::<Vec<_>>(), vec![Some(4_000_000), None]);
         assert_eq!(node_cost(&conn, Uuid::new_v4()).unwrap().label(), None);
     }
 

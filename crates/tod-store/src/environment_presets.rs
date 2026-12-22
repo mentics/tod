@@ -111,22 +111,6 @@ pub fn bundled() -> Vec<Preset> {
     parse(BUNDLED, false).expect("the bundled presets file is valid")
 }
 
-/// The user's presets file as text, or a commented template to start from.
-pub fn editable_text(data_root: &Path) -> String {
-    std::fs::read_to_string(user_file(data_root)).unwrap_or_else(|_| {
-        "# Your presets, in the same format as tod's bundled ones. A preset with the\n\
-         # same `id` replaces the bundled one.\n\n\
-         # [[preset]]\n\
-         # id = \"my-service\"\n\
-         # label = \"My service\"\n\
-         # hosts = [\"api.example.com\"]\n\
-         # auth = \"bearer\"\n\
-         # env_var = \"MY_SERVICE_API_KEY\"\n\
-         # test_url = \"https://{host}/v1/me\"\n"
-            .to_string()
-    })
-}
-
 /// Save the user's presets file after checking it parses.
 pub fn save_user_file(data_root: &Path, text: &str) -> Result<()> {
     parse(text, true)?;

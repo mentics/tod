@@ -37,6 +37,8 @@ A task's own **Obligations**, **Plan steps** and **Review findings** are inspect
 
 Every edit is one ⌘Z. A refused one keeps what was typed and says why. **Effective obligations** lists only what reaches the task from elsewhere.
 
+**Guidance** lists the skills, files, review lenses and checks the task's agents are given, each with its reason. The user adds and removes here; a removed one is not selected again (`tod_core::guidance_view`).
+
 ## Runner actions
 
 What the user can do with a task's run, the same from three places: the inspector's **Runner** section, a collection row's menu, and the [command palette](command-palette.md). `tod_core::runner_actions` decides what is offered and does it, from the same rules as `tod-cli runner` and the Shepherd ([runner menu](../runner-menu/design.md)); the app only shows and asks.

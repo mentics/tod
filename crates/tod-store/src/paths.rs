@@ -138,12 +138,6 @@ impl TodPaths {
         std::fs::create_dir_all(&self.config_dir)
             .with_context(|| format!("failed to create config dir {}", self.config_dir.display()))
     }
-
-    pub fn ensure_log_dir(&self) -> Result<()> {
-        let dir = self.log_dir();
-        std::fs::create_dir_all(&dir)
-            .with_context(|| format!("failed to create log dir {}", dir.display()))
-    }
 }
 
 #[cfg(test)]

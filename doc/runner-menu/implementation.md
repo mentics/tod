@@ -1,5 +1,7 @@
 # The runner menu, and one sandbox per node: implementation plan
 
+> **Note:** paths under `crates/deprecated/tod-ui` are the old app's, removed on 2026-12-22. Read them in git history.
+
 > This is the plan as it was executed; items name the entries and functions of that time (including
 > ones since removed, such as "Run in the cloud" and `ensure_node_sandbox`). The system as built is
 > [design.md](design.md); B6 below says where the build departed from the plan.

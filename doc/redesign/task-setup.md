@@ -18,6 +18,7 @@ A list with the Generator capability is filled from a source, such as Linear.
 - **The inspector's Generated list section** says how many items it has and from where, when it was last refreshed, that a refresh is running (or that another computer started one), and why the last one failed. **Refresh** starts one; so does **Refresh this list** in the command palette, on the list or any item in it. The refresh runs in the daemon and goes on when the window closes.
 - **Its settings are in Setup**, under the capability: the source, what to fetch, and where an accepted item goes. A save that changes what is fetched starts a refresh.
 - **A save that changes a list with items asks first, in place:** how many items there are, what happens to those the new settings no longer find, how many the user edited, and what becomes of accepted ones. The button is *Save and fetch*. A change of source replaces them all.
+- **Accept**, on an item the list made, copies it to where accepted items go.
 - A failed refresh removes nothing. One that lacked a Linear key starts by itself once the key is supplied.
 
 ## Each phase's agent

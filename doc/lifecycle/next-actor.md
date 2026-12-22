@@ -201,7 +201,7 @@ derives its own.
 7. **Age emphasis**: an `Others` wait older than a threshold (a setting,
    default 24 h) draws its age in the warning color. Nothing is stored and
    there is no stale state.
-8. The style guide (`doc/ui-style-guide.yaml`) gets one entry per actor
+8. The style guide (`doc/redesign/visual-language.md`) gets one entry per actor
    badge; views use those, never raw colors. Reasons, errors and `who` are
    dynamic text and use `selectable_text`.
 

@@ -203,8 +203,7 @@ conversation's session id.
 
 ## Desired state and the lease
 
-The app no longer holds a `LocalRun`. The runner line (start, pause, resume;
-`doc/ui/task-panel.md`) writes **desired state** for the node: `run`, `pause`,
+The app no longer holds a `LocalRun`. The runner line (start, pause, resume) writes **desired state** for the node: `run`, `pause`,
 or `stop`. The daemon makes it so.
 
 A local Pause or Stop is saved before the daemon signals the worker. It is
@@ -560,9 +559,8 @@ Settled with the user:
    undo warns and asks, as conversation reversal does for conflicts. (Agent and
    `tod-cli` writes land in the undo log today because they use the same
    writer; that stops.)
-3. **UI writes become async, for the workbench only.** The workbench is the
-   unified view (`crates/deprecated/tod-ui/src/unified/`: the node tree, its panels, and
-   the chat drawer) and whatever it shows. Other views are not migrated and
+3. **UI writes become async, for the workbench only.** The workbench was the
+   old app's main view, since removed. Other views are not migrated and
    keep their synchronous calls. This is **required before the daemon ships**,
    not a follow-on: a synchronous call to a busy daemon would freeze the
    window. The order is: an async client facade over the in-app writer first,

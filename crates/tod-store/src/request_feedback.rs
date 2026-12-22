@@ -1,8 +1,7 @@
 //! Request feedback: the user telling the app that a request for their
 //! attention (a decision, a plan step handoff, a review finding, or a gate
 //! blocker) should not have been asked at all — as opposed to answering it,
-//! which is the normal path. `doc/ui/task-panel.md` "Shouldn't have asked":
-//! a verdict of `should_not_ask` means the agent had what it needed and
+//! which is the normal path. A verdict of `should_not_ask` means the agent had what it needed and
 //! should have decided on its own; `bad_question` means the request itself
 //! was malformed or unclear. Either can carry a free-text note. This is
 //! feedback on the *asking*, not an answer to the question, so it is its own

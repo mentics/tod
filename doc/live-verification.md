@@ -43,7 +43,7 @@ ZGX_INSPECT_SOCKET=1 ZGX_OFFSCREEN=1 ./target/debug/tod --data-root ~/.local/sha
 
 Drive it over the inspection socket: the `live-verify` skill
 ([SKILL.md](../.agents/skills/live-verify/SKILL.md)) has the commands. What the
-app has no screen for yet ([switch-over.md](redesign/switch-over.md)) is done
+app has no screen for yet is done
 with `tod-cli`.
 
 ## The tree

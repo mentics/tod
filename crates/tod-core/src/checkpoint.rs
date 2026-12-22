@@ -11,7 +11,8 @@
 //! than it saves. Nodes without a sandbox are skipped by [`run`].
 //!
 //! [`Tracker`] is the pure part (who is due, given the standings); [`run`]
-//! does the git and network work and must stay off the UI thread.
+//! does the git and network work. `tod-agentd` runs both from its tick, with
+//! `run` on a thread of its own.
 
 use tod_store::outline::DisplayTitle as _;
 use crate::next_actor::{NextActor, NodeStanding};
@@ -65,7 +66,7 @@ impl Default for Tracker {
 
 impl Tracker {
     /// Who is due now. The first look only records: a node that is already
-    /// waiting when the app opens was left that way by an earlier run, and
+    /// waiting when the daemon starts was left that way by an earlier run, and
     /// waking every parked sandbox at start would cost more than it saves.
     pub fn due(&mut self, standings: &HashMap<Uuid, NodeStanding>, now_ms: i64) -> Due {
         let first = self.started.is_none();

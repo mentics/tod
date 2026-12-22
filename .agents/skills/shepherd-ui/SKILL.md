@@ -80,11 +80,8 @@ A card that asks for a credential (`#s1-credential-<id>-enter`) is the user's:
 never enter a value or decline it. Renaming, moving or deleting a task is the
 user's too, unless your brief asks for it.
 
-**What the window cannot do yet** is listed in
-[switch-over.md](../../../doc/redesign/switch-over.md), "What the old app did
-and the new one cannot yet" (a row marked **Built** is there now). Do the rest with `tod-cli` and the shepherd verbs
-([operator-cli](../shepherd-common/operator-cli.md)). A piece on that list is
-not a gap; do not report it.
+**What the window has no screen for** is done with `tod-cli` and the shepherd
+verbs ([operator-cli](../shepherd-common/operator-cli.md)).
 
 **Replies you must handle**
 - `error: user-conflict: …`: the user used the app while you waited, and what

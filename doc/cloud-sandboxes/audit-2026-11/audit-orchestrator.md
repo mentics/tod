@@ -1,5 +1,7 @@
 # Audit: orchestrator and the channels between app, daemon, orchestrator, supervisors
 
+> **Note:** paths under `crates/deprecated/tod-ui` are the old app's, removed on 2026-12-22. Read them in git history.
+
 Scope read: every file named in the brief (crates/tod-orchestrator/src/*, cloud_notify.rs, cloud_sync.rs + deploy/lost, db_broker.rs, tod-store sync/mod.rs, tod-supervisor orchestrator.rs/replica.rs/lib.rs, tod-agentd server.rs, tod-problems, scripts/build.sh, deploy.sh, lib/stamp.sh).
 Method: code reading plus READ-ONLY inspection of the live data root (`~/.config/tod`: cloud-sync.json, sandboxes.toml, `sqlite3 -readonly` on tod.db, daemon/agentd.log) and `ps`. Nothing was run against the orchestrator, nothing edited. "Live evidence" lines are measurements from that machine on 2026-11-02/03. Where I could not verify (orchestrator-side files, supervisor sandboxes) I say "unverified".
 

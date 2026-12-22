@@ -1,6 +1,5 @@
 //! Public facade wiring writer, projection, lock, launch, migration, and runtime hooks.
 
-use crate::agent_traffic::SharedAgentTrafficLog;
 use crate::fleet::command_log::{CommandEntry, CommandLog, Resolution, StepOutcome};
 use crate::fleet::launch::{FleetLaunch, FleetLaunchError, UpgradeBackup};
 use crate::fleet::lock::{FleetLock, FleetLockError};
@@ -29,7 +28,7 @@ use crate::outline::repos::node::NodeRepo;
 use crate::outline::repos::obligations::{NodeObligation, ObligationCounts, ObligationRepo};
 use crate::outline::repos::plan_steps::PlanStepRepo;
 use crate::outline::repos::{
-    GeneratorConfig, GeneratorRepo, ListRepo, ManagedNodeLink, tree::TreeLoader,
+    GeneratorConfig, GeneratorRepo, ListRepo, tree::TreeLoader,
 };
 use crate::outline::types::Capability;
 use crate::outline::types::{FlatNodeRow, OutlineList};
@@ -52,7 +51,6 @@ pub struct FleetStore {
     change_tx: broadcast::Sender<()>,
     notices: FleetNoticeHooks,
     migration: Option<StorageMigration>,
-    traffic_log: Option<SharedAgentTrafficLog>,
     background_shutdown: Arc<AtomicBool>,
     /// Maintenance the open skipped (a vacuum refused for lack of disk), each with its full message.
     maintenance_refusals: Vec<String>,
@@ -219,7 +217,6 @@ impl FleetStore {
             change_tx,
             notices: FleetNoticeHooks::new(),
             migration: None,
-            traffic_log: None,
             background_shutdown,
             maintenance_refusals,
         })
@@ -263,7 +260,6 @@ impl FleetStore {
             change_tx,
             notices: FleetNoticeHooks::new(),
             migration: None,
-            traffic_log: None,
             background_shutdown,
             maintenance_refusals: Vec::new(),
         })
@@ -623,10 +619,6 @@ impl FleetStore {
         &self.notices
     }
 
-    pub fn set_traffic_log(&mut self, traffic_log: SharedAgentTrafficLog) {
-        self.traffic_log = Some(traffic_log);
-    }
-
     /// Subscribe to coarse fleet-changed notifications (writer commit or external reload).
     pub fn subscribe_changes(&self) -> broadcast::Receiver<()> {
         self.projection
@@ -748,13 +740,6 @@ impl FleetStore {
         TaskRepo::new(&conn).list().map_err(Into::into)
     }
 
-    /// Load one task by node id from the read-only projection.
-    pub fn get_task(&self, id: &str) -> Result<Option<FleetTask>> {
-        let guard = self.projection.lock().expect("fleet projection mutex");
-        let conn = guard.connection();
-        TaskRepo::new(&conn).get(id).map_err(Into::into)
-    }
-
     /// Load any outline node by id (including plain text nodes without Agent capability).
     pub fn get_node(&self, id: &str) -> Result<Option<FleetTask>> {
         let guard = self.projection.lock().expect("fleet projection mutex");
@@ -801,28 +786,6 @@ impl FleetStore {
     ) -> Result<HashMap<uuid::Uuid, uuid::Uuid>> {
         let guard = self.projection.lock().expect("fleet projection mutex");
         capability_sources_for_list(&guard.connection(), list_id, cap)
-    }
-
-    /// Live agent run counts keyed by node for one outline list.
-    pub fn live_run_counts_for_list(
-        &self,
-        list_id: uuid::Uuid,
-    ) -> Result<HashMap<uuid::Uuid, usize>> {
-        let guard = self.projection.lock().expect("fleet projection mutex");
-        AgentRunRepo::new(&guard.connection())
-            .live_counts_for_list(list_id)
-            .map_err(Into::into)
-    }
-
-    /// Shell sessions keyed by node for one outline list.
-    pub fn shells_for_list(
-        &self,
-        list_id: uuid::Uuid,
-    ) -> Result<HashMap<uuid::Uuid, Vec<ShellSession>>> {
-        let guard = self.projection.lock().expect("fleet projection mutex");
-        ShellRepo::new(&guard.connection())
-            .list_for_list(list_id)
-            .map_err(Into::into)
     }
 
     /// Where an agent or terminal from `node_id` that runs in `cwd` runs: in
@@ -1011,11 +974,6 @@ impl FleetStore {
         AgentSessionRepo::new(&guard.connection()).list_without_transcripts()
     }
 
-    pub fn get_agent_session(&self, agent_session_id: &str) -> Result<Option<AgentSession>> {
-        let guard = self.projection.lock().expect("fleet projection mutex");
-        AgentSessionRepo::new(&guard.connection()).get(agent_session_id)
-    }
-
     /// Every agent run across all nodes, newest first.
     pub fn list_all_runs(&self) -> Result<Vec<AgentRun>> {
         let guard = self.projection.lock().expect("fleet projection mutex");
@@ -1040,36 +998,11 @@ impl FleetStore {
             .map_err(Into::into)
     }
 
-    /// Like `flatten_outline`, but also the nodes under collapsed parents.
-    pub fn flatten_outline_all(&self, list_id: uuid::Uuid) -> Result<Vec<FlatNodeRow>> {
-        let guard = self.projection.lock().expect("fleet projection mutex");
-        TreeLoader::new(&guard.connection())
-            .flatten_all(list_id)
-            .map_err(Into::into)
-    }
-
     /// Generator configuration for a node, if it has one.
     pub fn get_generator_config(&self, node_id: uuid::Uuid) -> Result<Option<GeneratorConfig>> {
         let guard = self.projection.lock().expect("fleet projection mutex");
         GeneratorRepo::new(&guard.connection())
             .get_config(node_id)
-            .map_err(Into::into)
-    }
-
-    /// Managed-node data-source link for a node, if it has one.
-    /// Whether the node is owned by its generator. A pasted copy keeps its
-    /// link to the external item but is not managed.
-    pub fn is_managed_node(&self, node_id: uuid::Uuid) -> Result<bool> {
-        let guard = self.projection.lock().expect("fleet projection mutex");
-        GeneratorRepo::new(&guard.connection())
-            .is_managed(node_id)
-            .map_err(Into::into)
-    }
-
-    pub fn get_managed_link(&self, node_id: uuid::Uuid) -> Result<Option<ManagedNodeLink>> {
-        let guard = self.projection.lock().expect("fleet projection mutex");
-        GeneratorRepo::new(&guard.connection())
-            .get_link(node_id)
             .map_err(Into::into)
     }
 
@@ -1136,13 +1069,6 @@ impl FleetStore {
             .map_err(Into::into)
     }
 
-    /// Pending incoming-change entry count for every node that has any
-    /// (`doc/conversation/incoming-changes.md` §6). One query for all nodes.
-    pub fn incoming_counts(&self) -> Result<HashMap<uuid::Uuid, usize>> {
-        let guard = self.projection.lock().expect("fleet projection mutex");
-        crate::incoming::IncomingRepo::new(&guard.connection()).counts()
-    }
-
     /// A node's pending incoming changes, netted per item.
     pub fn incoming_net_pending(
         &self,
@@ -1150,14 +1076,6 @@ impl FleetStore {
     ) -> Result<Vec<crate::incoming::PendingChange>> {
         let guard = self.projection.lock().expect("fleet projection mutex");
         crate::incoming::IncomingRepo::new(&guard.connection()).net_pending(node_id)
-    }
-
-    /// Enabled capabilities for a node.
-    pub fn list_node_capabilities(&self, node_id: uuid::Uuid) -> Result<Vec<Capability>> {
-        let guard = self.projection.lock().expect("fleet projection mutex");
-        NodeRepo::new(&guard.connection())
-            .list_capabilities(node_id)
-            .map_err(Into::into)
     }
 
     /// Extra content for a node (e.g. `details`, `summary`).
@@ -1240,11 +1158,6 @@ impl FleetStore {
     /// Flush debounced writes before application exit.
     pub fn flush_on_quit(&self) -> Result<(), FleetWriterError> {
         self.writer.flush()
-    }
-
-    /// Whether a storage-root migration is currently in progress.
-    pub fn migration_in_progress(&self) -> bool {
-        self.migration.is_some()
     }
 
     /// Begin copy/move/create-new storage-root migration after flushing pending writes.

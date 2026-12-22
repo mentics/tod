@@ -42,15 +42,6 @@ pub const VERDICT_REOPENED: &str = "reopened";
 pub const STANDING_PLANNED: &str = "planned";
 /// An obligation no verdict has ruled on yet that no plan step satisfies.
 pub const STANDING_NOT_PLANNED: &str = "not planned";
-/// Every status [`ObligationStanding::listing_status`] gives, in the order a
-/// list's filter shows them.
-pub const LISTING_STATUSES: [&str; 5] = [
-    STANDING_NOT_PLANNED,
-    STANDING_PLANNED,
-    VERDICT_REOPENED,
-    VERDICT_FAILED,
-    VERDICT_VERIFIED,
-];
 pub const AGENT_VERDICTS: [&str; 2] = [VERDICT_VERIFIED, VERDICT_FAILED];
 
 /// What an agent says when it cannot exercise an obligation in its own

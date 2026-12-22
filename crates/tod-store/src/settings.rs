@@ -1628,10 +1628,6 @@ impl TodSettings {
         self.max_parallel_agent_sessions.clamp(lo, hi) as usize
     }
 
-    pub fn clamp_log_max_size_kb(value: u64) -> u64 {
-        value.clamp(MIN_LOG_MAX_SIZE_KB, MAX_LOG_MAX_SIZE_KB)
-    }
-
     /// Resolved fleet storage root: explicit setting or data root.
     pub fn resolve_fleet_storage_root(&self, paths: &TodPaths) -> Result<PathBuf> {
         let root = match &self.fleet_storage_root {

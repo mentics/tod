@@ -1,6 +1,6 @@
 # Collection panel
 
-Working design for a keyboard-first desktop panel. Each collection panel occupies a user-arranged layout slot and contains the config widget, the collection pane, and panel controls. The **collection config** determines which items the pane shows and how they are arranged. A saved config has a name and can be opened in several panels or used by an agent or rule. See the [glossary](../glossary.md) and [UI style guide](../ui-style-guide.yaml).
+Working design for a keyboard-first desktop panel. Each collection panel occupies a user-arranged layout slot and contains the config widget, the collection pane, and panel controls. The **collection config** determines which items the pane shows and how they are arranged. A saved config has a name and can be opened in several panels or used by an agent or rule. See the [glossary](../glossary.md) and [visual language](visual-language.md).
 
 ## REQ-COLLECTION-01 · Edit a collection config
 
@@ -54,7 +54,7 @@ When closing or replacing a panel with an unsaved config, offer **Save**, **Disc
 
 Rows are virtual: only the rows in view plus a margin exist, so a collection of thousands of items costs what a screenful does, and the cursor, marks, paging, folding and scroll-into-view work on the whole list. The heading of the group in view stays pinned at the top of the pane while its rows scroll. Rows that share a name show what tells them apart (the parent, else the tags, else a short id) beside the name. Rows show the item's real type (Lesson, Process improvement, Requirement, Component, Task) and a phase by its label ("PR draft"), never its raw id. The name in the title bar toggles the config (shown pressed while open); it stays open while a criterion or a save, rename or delete is being edited.
 
-Use the existing [item-list interaction](../ui/item-list.md#what-the-component-owns) for flat and grouped collections. Relationship nesting adds expandable item rows with the same focus, marking, and action behavior. Put the item count and the marked count above the rows. Keep the item title and the selected type and status indicators readable in a narrow slot. Move optional fields such as tags and lifecycle phase to row details when space is tight. Keep the config widget and item actions reachable through labeled controls or the panel menu.
+Use the [shared list](visual-language.md) for flat and grouped collections. Relationship nesting adds expandable item rows with the same focus, marking, and action behavior. Put the item count and the marked count above the rows. Keep the item title and the selected type and status indicators readable in a narrow slot. Move optional fields such as tags and lifecycle phase to row details when space is tight. Keep the config widget and item actions reachable through labeled controls or the panel menu.
 
 | Element | Display and interaction |
 |---|---|
@@ -92,6 +92,7 @@ Tasks and other outline items are created, renamed, described, moved and deleted
 
 - **Delete shows what it removes first**: every item below, and every worktree and sandbox at or below it. Those are removed first, then the item. **Delete** is offered only while nothing is in the way: a location that cannot be removed yet is named with why. **Commit or discard…** settles uncommitted work in the [files dialog](task-setup.md), which then removes the locations and deletes the item; **Check again** reads them anew. If something changed after the list was shown, nothing is deleted and the list is read again.
 - A move that would leave behind a worktree or sandbox made from the Files settings it leaves opens the same files dialog first. A task that got its agent from an item it leaves keeps those agent settings as its own.
+- **Copy** and **Paste** (`⌘C`, `⌘V`) put a copy of an item in the selected one.
 - A manual list keeps `⌫` (leave the list) and `⌥↑` `⌥↓` (its own order). In a grouped list `⌥↑` `⌥↓` do not reorder.
 - Each edit is one step for ⌘Z. Undoing a delete brings the items back, not a removed worktree or sandbox.
 

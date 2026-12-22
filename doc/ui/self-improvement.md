@@ -2,13 +2,16 @@
 
 Design: `doc/requests/design.md` 11.4. Loop: `doc/lifecycle/self-improvement.md`.
 
-A dialog opened from the status bar's **Lessons** button, like the incidents
-dialog. Code: `crates/deprecated/tod-ui/src/views/self_improvement.rs`; what it shows is
+> **Note:** the dialog described here was the old app's and is gone. The app
+> shows the same data as items in collections
+> (`crates/tod-ui/src/collection/improve.rs`).
+
+What it shows is
 `tod_core::self_improvement` and its lifecycle report projections, read off the UI thread.
 
 ## Lessons tab
 
-An item list (`doc/ui/item-list.md`; columns source, category, status, lesson)
+An item list (columns source, category, status, lesson)
 in sections, each a collapsible heading with a count:
 
 | Section | Holds |

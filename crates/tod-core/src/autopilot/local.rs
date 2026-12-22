@@ -1,5 +1,5 @@
 //! The autopilot run by the app on this machine: a task's runner when it
-//! does not run in the cloud (`doc/ui/task-panel.md`, "Runner").
+//! does not run in the cloud.
 //!
 //! [`LocalRun::start`] runs [`Autopilot`] on a thread of its own (it blocks
 //! for as long as the agents work, hours at a time), through the app's

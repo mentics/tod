@@ -9,9 +9,6 @@
 use crate::credentials::{CredentialBackend, CredentialKind, CredentialStore};
 use crate::github::{Github, GithubAuth, GithubError};
 
-/// Where the user creates a token.
-pub const NEW_TOKEN_URL: &str = "https://github.com/settings/tokens/new?scopes=repo&description=tod";
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenStatus {
     /// An autonomous node's sandbox, whose proxy adds the token.

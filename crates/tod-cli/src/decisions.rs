@@ -4,7 +4,7 @@
 //!
 //! Agents only `ask`; there is no answer command in what they are told on
 //! purpose — answering is the user's, from the task panel
-//! (`doc/ui/unified-view.md` "Decisions"). The operator tier
+//!. The operator tier
 //! (`TOD_OPERATOR=shepherd`, `operator.rs`) adds a hidden `answer` for a
 //! shepherd that stands in for the panel; it is not in `USAGE`. Inside a conversation
 //! `TOD_IMPLEMENT_NODE` / `TOD_IMPLEMENT_CONVERSATION` supply `--node` and

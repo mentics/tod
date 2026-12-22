@@ -522,7 +522,7 @@ to the binary's usage.
   names, so its transcripts sort apart from chats.
 - `cwd`: the conversation's scratch directory (8.2), not the focus node's Files
   directory. The agent can still read the repository where it needs to (to match
-  the app's real UI, `doc/ui-style-guide.yaml` among it), but it does not write
+  the app's real UI, `doc/redesign/visual-language.md` among it), but it does not write
   there.
 - `turn_env`, `delta`, `resume_snapshot`: as for `ChatProtocol` (actor,
   change-set delta, rotation snapshot built with `VISUAL_DESIGN`), so the

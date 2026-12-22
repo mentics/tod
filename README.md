@@ -117,7 +117,7 @@ Resolution order: `--data-root` → `TOD_DATA_ROOT` → `install.toml`. If none 
 
 Set `TOD_CONFIG_DIR` to relocate the directory holding `install.toml` (tests use this to avoid touching the real file).
 
-Everything lives flat under the chosen data root: `tod.db`, `tod.yml`, `task-list-working-set.json`, logs in `log/`.
+Everything lives flat under the chosen data root: `tod.db`, `tod.yml`, `appearance.json`, logs in `log/`.
 
 **Dogfooding (daily use in this repo):**
 
@@ -292,7 +292,6 @@ crates/tod-ui/          # the app's window (ZGX)
   src/collection/       # collection panels and inspectors
   src/chat/             # the agent chat
   src/live.rs           # the store and daemon behind it
-crates/deprecated/      # the old GPUI app: unbuilt, to port from
 crates/tod-cli/         # `tod-cli` binary that agents shell out to
 crates/tod-core/        # policy + orchestration shared by UI and CLI
   src/conversation/     # conversation driver, agent context, mock agent

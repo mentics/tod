@@ -1,5 +1,7 @@
 # Journeys: implementation plan
 
+> **Note:** paths under `crates/deprecated/tod-ui` are the old app's, removed on 2026-12-22. Read them in git history.
+
 How to build [spec.md](spec.md). Read the spec first; this document says
 *where* and *in what order*, and does not repeat *why*.
 

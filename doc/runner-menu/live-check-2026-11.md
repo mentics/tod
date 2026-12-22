@@ -1,5 +1,7 @@
 # Runner menu live check, 2026-11-03
 
+> **Note:** paths under `crates/deprecated/tod-ui` are the old app's, removed on 2026-12-22. Read them in git history.
+
 Run against real Blaxel sandboxes in the live-verify root
 (`~/.local/share/tod-live-verify`, owner `jshellman-live-verify`), main at
 `893815ab` plus the fixes listed below. Test nodes `RM live A` and `RM live B`

@@ -302,7 +302,6 @@ Items 1–7 are done.
    conversation view's lifecycle step, and the task panel labels. Remove the
    `Gate` attention kind.
 6. Process docs: `base.md` and each state's "Done when";
-   `domain/lifecycle.md`; `doc/agent-context-map.md`; `doc/ui/task-panel.md`;
-   `doc/ui/unified-view.md`; `doc/journeys/spec.md`.
+   `domain/lifecycle.md`; `doc/agent-context-map.md`; `doc/journeys/spec.md`.
 7. Delete the gate-check and on-entry protocols, recipes and surfaces, and
    their tests.

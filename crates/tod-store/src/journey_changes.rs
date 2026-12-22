@@ -55,8 +55,7 @@
 //!   v67 migration for the same reason.
 //! - `cloud_nodes` (`tod_store::cloud_nodes`), created by
 //!   [`cloud_nodes_triggers_sql`] in the v68 migration.
-//! - `request_feedback` (`tod_store::request_feedback`; `doc/ui/task-panel.md`
-//!   "Shouldn't have asked") — same story: added after the epoch, so its
+//! - `request_feedback` (`tod_store::request_feedback`) — same story: added after the epoch, so its
 //!   trigger is created by [`request_feedback_triggers_sql`] in the v72
 //!   migration step that creates the table.
 //! - `phase_events` (`tod_store::phase`; insert-only, the log is

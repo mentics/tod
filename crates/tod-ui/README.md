@@ -23,7 +23,7 @@ Views and saved collections are configuration in the root's `tod.db`
 with none gets the shipped ones (`defaults/views.json`, `defaults/collections.json`),
 or what an older build kept in `zgx-views.json` and `zgx-collections.json`, written
 once; then they are the user's to change or delete, and the old files are not read
-again. `tod-cli collections` (list, show, create, rename, delete) and `tod-cli views` (list, show, delete) read and change them from outside; writes are the user's, refused in an agent session. The window reads them again on each change notice (`saved::follow`): the current view and its slots stay put, a current view deleted elsewhere is replaced with a toast, a collection deleted elsewhere leaves its slot showing an error. The app also keeps its own files there (`zgx-appearance.json`, `zgx-chats/`). A node's status is the app's "who is next" answer (Working, Needs a decision, Failed,
+again. `tod-cli collections` (list, show, create, rename, delete) and `tod-cli views` (list, show, delete) read and change them from outside; writes are the user's, refused in an agent session. The window reads them again on each change notice (`saved::follow`): the current view and its slots stay put, a current view deleted elsewhere is replaced with a toast, a collection deleted elsewhere leaves its slot showing an error. The app also keeps its own files there (`appearance.json`, `chat-panel/`). A node's status is the app's "who is next" answer (Working, Needs a decision, Failed,
 Stopped, Paused, Not started, Waiting, Done). The collection panels, inspector and decision
 cards follow the data: the app holds one store, as `tod` does, and reloads items,
 statuses and waiting decisions on each of its change notices (`FleetStore::subscribe_changes`,
@@ -263,7 +263,7 @@ back each other's changes: two windows on the same view both edit it and each
 takes the other's layout through `saved::follow` (keeping its own focus). **New
 Window** and **Pop Out Panel** make a new view ("View 2", and so on; empty, or
 holding the popped-out panel) and open a window on it. A window reads its own
-copy of the collections and has its own chat state under `zgx-chats/windows/`.
+copy of the collections and has its own chat state under `chat-panel/windows/`.
 Settings has the ⌘⌥P shortcut (**What a panel follows**): Change, then press the
 new keys. Rows show a status icon beside the status word; **Stalled** is ◌!.
 
@@ -287,7 +287,7 @@ be reopened.
 **Settings** (⌘, or the title bar's Settings, Esc closes) opens **Appearance**: the
 theme (Dark, Light, Monochrome) and the hover delay in ms (type digits, ↑/↓ step 1,
 Shift 10, Enter commits, bad input is refused with a message). Both are saved next
-to the views file (`zgx-appearance.json`); a file that cannot be read is reported,
+to the views file (`appearance.json`); a file that cannot be read is reported,
 not overwritten. The panels follow it too: their colours are zgx theme tokens (`tok::SURFACE_RAISED`,
 `tok::BORDER`, …) and `theme::register` gives zgx the three themes, so a choice
 restyles every view at once. The lifecycle graph's arrows are drawn on a canvas and

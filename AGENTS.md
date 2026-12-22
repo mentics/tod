@@ -4,7 +4,7 @@ This file guides coding agents (Claude Code, Codex, Cursor, Antigravity) working
 
 ## What this is
 
-`tod` is a desktop task/agent management application in Rust, its window built with **ZGX** (a GPU UI framework). It manages "obligations", a conversation (the workbench's chat drawer) where the user directs an agent that edits the outline (with every change reversible), an interview-style workflow for turning conversation into tasks, and a "fleet" of coding agents (Claude, Cursor) working in worktrees.
+`tod` is a desktop task/agent management application in Rust, its window built with **ZGX** (a GPU UI framework). It manages "obligations", a conversation (the Conversation panel) where the user directs an agent that edits the outline (with every change reversible), an interview-style workflow for turning conversation into tasks, and a "fleet" of coding agents (Claude, Cursor) working in worktrees.
 
 **Start with [doc/architecture.md](doc/architecture.md)**: the one-page overview of the processes (app, daemon, `tod-cli`, supervisor, orchestrator, relay), the crate layering, the data root, how agents are driven, where work runs, and the rules that hold everywhere. The sections below are the crate-by-crate detail behind it.
 
@@ -89,7 +89,6 @@ reverse.**
 
 - `crates/tod` — thin launcher binary. Owns `build.rs` (which installs the `process/`, `media/` and `skills/` bundles next to the executable) and little else.
 - `crates/tod-ui` — the app's window (ZGX): launch options, views and slots, collection panels, inspectors, the command palette, settings, the agent chat, and the dev-only inspection socket ([README](crates/tod-ui/README.md)). UI crates never call GitHub or hold policy: that is `tod-core`.
-- `crates/deprecated/` — the old GPUI app: unbuilt source to port from, deleted once the pieces in [switch-over.md](doc/redesign/switch-over.md) are built. Never add to it, fix it, or depend on it. Where this file describes a screen of `crates/deprecated/tod-ui` (the unified workbench, chat drawer, task panel), it records behavior to port, not what the app does today.
 - `crates/tod-cli` — the `tod-cli` binary that agents shell out to. Depends on `tod-core` + `tod-store` only (no UI, no agent transport) so it starts fast.
 - `crates/tod-core` — policy and orchestration shared by the UI and the CLI: conversation and interview flow, process/phase rules, bundled process- and media-doc resolution, path/settings resolution, the task model, and agent context assembly. Decides *when* and *what* to persist.
 - `crates/tod-agent` — agent transport: the provider interface and its implementations across platforms (Cursor, Claude, mock) and environments. **A leaf crate with no `tod-*` dependencies by design** — it knows how to hold conversations and sessions, and nothing about paths, settings, process docs, or persistence. It is told what to say and reports back.
@@ -120,26 +119,21 @@ Bundled agent docs resolve separately via `TodInstallPaths` (`TOD_PROCESS_ROOT` 
 
 ### Agent chat context
 
-**Ctrl+J** toggles the chat drawer of the unified workbench
-(`crates/deprecated/tod-ui/src/unified/chat_drawer.rs`), about the focused column's node
-or the tree selection. `crates/deprecated/tod-ui/src/ui/agent_chat.rs` owns the app-wide
-`OpenAgentChat` action (bound with no key context); the shell root handles it
-(`on_open_agent_chat`: select the unified view, `toggle_chat`). The badge sits
-in the title bar (`render_shortcut_pill_in_context(.., &OpenAgentChat, None, ..)`).
-The drawer holds only freeform conversations (`ProtocolKind::Outline`); the
-structured lifecycle conversations (Implement, Verify, Review, Fix, a phase
-agent, an evaluator, the PR agent) are driven by the autopilot (the daemon's
-local runner or the supervisor in a node's sandbox), and the user reaches them
-from the task panel's requests and runner menu, in a terminal handoff.
-There is no conversation view and no lifecycle panel any more, and no
-Implement, Verify, Review or Advance button anywhere.
+The app's chats are the Conversation panel (`crates/tod-ui/src/chat/`), about
+the item its slot follows; they run in the daemon (**Chats** below). The panel
+holds only freeform conversations (`ProtocolKind::Outline`); the structured
+lifecycle conversations (Implement, Verify, Review, Fix, a phase agent, an
+evaluator, the PR agent) are driven by the autopilot (the daemon's local
+runner or the supervisor in a node's sandbox), and the user reaches them from
+the inspector's requests and runner actions, in a terminal handoff. There is
+no Implement, Verify, Review or Advance button anywhere.
 
 **Suggestions** (`tod_store::suggestions`, table `node_suggestions`, schema v109;
 `doc/requests/design.md` section 9): out-of-scope work, most often a follow-up
 ticket, is filed with `tod-cli suggest ticket` (or by triage, or by the app:
 `tod_core::suggestions::file`, which searches Linear for likely duplicates
 first, mechanically and off the UI thread, and says so when it cannot) and
-shown in the task panel's Suggestions section below the requests: Accept
+shown in the inspector's Suggestions section below the requests: Accept
 creates the ticket exactly as written (`tod_core::suggestions::accept`),
 Dismiss records the decline. A suggestion is never a request: it never makes
 a node `You`, never stops a runner, and outlives `done`. Asking a decision
@@ -149,10 +143,9 @@ a node `You`, never stops a runner, and outlives `done`. Asking a decision
 **Gates are app checks; no agent evaluates one** (`tod_core::phase::settle_gate`,
 over the derived criteria in `tod_core::gate::derived`). They are checked in
 two places: the autopilot's `gate` step, which moves the node on when the gate
-is clear, and the task panel's runner menu **Check now**
+is clear, and the inspector's runner action **Check now**
 (`tod_core::lifecycle::check_now`: `phase::settle_gate`, then the advance when
-the gate is clear, with no agent). `views::lifecycle_control::LifecycleController`
-only keeps the criteria the last check recorded, for display.
+the gate is clear, with no agent).
 
 **Phase agents** (`doc/lifecycle/phase-agents.md`). In `proposed`, `design`,
 `planning`, `merged`, `released`, and `learn` a phase agent
@@ -463,12 +456,11 @@ daemon closes its own session first (`Command::ChatRelease`, refused while a
 reply runs) and resumes it by id on the next Send.
 
 Every agent conversation is a `tod_core::conversation` driver (see
-**Protocols** below) run through `ui::agent_runs::AgentRuns`: the chat
-drawer's freeform chats, the lifecycle sessions the autopilot drives (Implement,
+**Protocols** below) run by the daemon or a sandbox's supervisor: the
+freeform chats, the lifecycle sessions the autopilot drives (Implement,
 Verify, Review, Fix, phase agents), and visual design (the `visual_design`
 protocol, whose browser half is the crate `tod-visual-design`;
-`doc/ui/visual-design-browser.md`). The old standalone chat window and the
-visual-design panel's embedded chat are gone. A surface's context is assembled
+`doc/ui/visual-design-browser.md`).  A surface's context is assembled
 by `tod_core::context_recipes::build_message` (via
 `tod_core::agent_context`) and held until the user submits their first
 message — nothing reaches the agent before then. A chat holds one long-lived agent session
@@ -683,13 +675,10 @@ stay only for the interview.
 Starting and collecting a turn run git, Docker, and `tod-cli` (a protocol's
 `prepare`, `progress`, and `finish`, the container environment, the build
 stamp), so the view never calls `send` or `tick` on the main thread: the
-driver goes to the background executor and `tod_ui::ui::driver_slot`
-holds what the view shows meanwhile ("Starting the agent…"; Stop is applied
-when it is back). The driver takes the shared agent through `AgentAccess`,
+driver runs in the daemon (`tod_agentd::chats`, `tod_agentd::runners`) and the
+window only follows its events. The driver takes the shared agent through `AgentAccess`,
 which `SharedAgentAccess` locks for one provider call at a time, so the UI's
-own locks never wait on that work. The same holds for the incoming-changes
-check (`views::incoming_check` ticks its `IncomingRunner` there) and for
-checking a gate (`settle_gate`), which may call GitHub.
+own locks never wait on that work. The same holds for checking a gate (`settle_gate`), which may call GitHub.
 
 ### `tod-store::fleet` — agent/worktree orchestration
 
@@ -698,13 +687,13 @@ Tracks agents running against git worktrees: provisioning (`provision.rs`), laun
 ### Files: locations are global, the choice inherits, worktrees are per node
 
 **Locations** (`files_places`, `tod_store::fleet::FilesPlace`, schema v82,
-machine-local and not synced) are configured once for the app in the status
-bar's Locations dialog (`views::locations`): a recipe for how to get files
+machine-local and not synced) are configured once for the app in
+Settings, Locations: a recipe for how to get files
 (workspace directory, worktrees, this machine / dev container / cloud
 sandbox). The Files capability only picks one (`node_files.place_id`), and
 every node below it that does not enable Files itself inherits the pick; the
 branch stays the node's own. Editing or deleting a location nodes use shows
-its impact first (`fleet::places::impact`, then `ui::files_impact`), and
+its impact first (`fleet::places::impact`, then `tod_ui::files_impact`), and
 agents may only pick one (`tod-cli capabilities set <node> files --location`).
 A node whose files come from a worktree or a sandbox gets
 **its own** (`node_files_locations`, schema v75, machine-local and not
@@ -721,7 +710,7 @@ only while both still match; otherwise it is stale and a launch refuses it
 until it is removed. Changing a Files capability's settings, enabling Files
 below one (an override), or disabling it first shows every location that
 would go stale (`provision::locations_affected_by`) in
-`ui::files_impact`: removing one pushes its branch, then deletes the
+`tod_ui::files_impact`: removing one pushes its branch, then deletes the
 sandbox or worktree; uncommitted work offers Commit, Retry, Shell (the
 dialog stays open), and Discard. Deleting a node in the app shows the same
 dialog for every location at or below it (`provision::locations_in_subtree`)
@@ -832,10 +821,9 @@ Nothing starts or builds a container; tod only uses a running one.
   has connected, and a file sent sooner opens as a project of its own, so
   `open_in_container` waits for a new `zed-remote-server … proxy` in the
   container before sending the file.
-- Code references (`path:line[:col]`) in selectable text and markdown are
-  links (`ui::code_links`): a click dispatches `OpenCodeRef`, which the
-  unified view (the chat drawer's focus) or the
-  shell resolves against that node's Files directory and opens through
+- Code references (`path:line[:col]`) in the app's text are links
+  (`tod_ui::markdown::with_code_refs` over `tod_core::open_work::code_refs`): a
+  click resolves it against that node's Files directory and opens it through
   `code_editor::open_code_location`, off the UI thread. Host, container,
   and sandbox directories all work.
 - Tests that need a real container are skipped unless `TOD_TEST_DEV_CONTAINER`
@@ -947,7 +935,7 @@ directories and a directory's `AGENTS.md` before its `CLAUDE.md`, never one
 file twice through a symlink. A name with no file (a built-in
 such as `simplify`) is passed on for the agent's Skill tool, and the block
 says so. Edited in
-the task editor (`views::lifecycle_config_editor`) or with `tod-cli capabilities
+the inspector's lifecycle editor (`tod_ui::lifecycle_editor`) or with `tod-cli capabilities
 set <node> lifecycle-config` (`--skills`, `--model`, `--effort`). Edits are not
 recorded in a conversation's change set.
 
@@ -982,17 +970,14 @@ next session's opening is built. `skills_context::for_work` inlines the
 selected text into that opening, and every reviewer gets the same text.
 `review done` is refused while a selected item was neither inlined nor listed
 under `--read`. Only the selector and the user select; only the user adds or
-removes, in the task panel's Guidance section or with `tod-cli guidance
+removes, in the inspector's Guidance section or with `tod-cli guidance
 add|remove`. An item the user removed is not selected again until the user
 adds it back.
 
-**Self-improvement view** (`views::self_improvement`, `doc/ui/self-improvement.md`):
-the status bar's Lessons button opens a dialog over `tod_core::self_improvement`
-(lessons sectioned new / per process-review run / per applied commit or node /
-declined, plus `lesson_stats::compute`, the same measures as `tod-cli lessons
-stats`). The user declines or reopens a lesson (`lessons::Op::Reopen`), opens a
-node's task panel (`UnifiedView::show_node`), and looks at an applied commit
-(`git show --stat` off the UI thread, or the checkout in the code editor).
+**Self-improvement** (`tod_ui::collection::improve`, `doc/ui/self-improvement.md`):
+lessons, patterns, changes and runs are items in collections, over
+`tod_core::self_improvement`, with the same measures as `tod-cli lessons
+stats`. The user declines or reopens a lesson (`lessons::Op::Reopen`).
 
 **Tags** (`Capability::Tags`, `tod_store::relationships`, tables `tags` and
 `tag_effects`, schema v164; `doc/redesign/tags-and-relationships.md`) are the
@@ -1038,11 +1023,8 @@ not implemented, changed or current from that. `VerdictRepo::standings` and the
 scope|choose|unchoose|take-change-set|unclaimed|revisions`.
 
 **Groups** (`Capability::Groups`, `tod_store::groups`, table `node_groups`)
-has one setting, `by_lifecycle`. The node tree then shows the node's children
-under a header per lifecycle state, in lifecycle order, made only while a child
-is in that state (`tod_core::task::model::group_children_by_lifecycle`, applied
-by `filter_and_sort_tasks`; a header is a `TaskItem` with `group_header` set,
-never a node, selectable only so Left/Right can fold it (nothing else treats it as selected), folded in `ListWorkingSet::collapsed_groups`).
+has one setting, `by_lifecycle`: the node's children are kept as a group by
+lifecycle state. A collection draws groups with its own **Group by**.
 Children must have Lifecycle: `groups::place_valid` moves one that does not down
 to the first place that accepts it (the next sibling of the grouped node, and so
 on up), when the setting is turned on, a node is reparented under it, or a child
@@ -1093,30 +1075,9 @@ running after the window closes: stop yours the same way.
 
 ### Journeys
 
-`crates/tod-journey` defines the append-only record format (`Record`/`Actor`/`Event`) that captures what a user, the app, and agents did, for later analysis and for filing problem reports. Recording happens through `tod_core::journey::record`, which is a no-op when the app is not installed with a journey sink configured — call sites never need to branch on whether journeys are on. Every new user-facing lifecycle action (a button or menu entry in the task panel, such as the runner menu) must record a `UserAction` with a `Presented` snapshot of the buttons that were on screen and which was primary, following the pattern in `crates/deprecated/tod-ui/src/unified/panels/task.rs` (`record_action`, `presented`) — this is what lets later analysis tell whether the highlighted action was the one actually clicked. Any new node-scoped table needs a `journey_changes` trigger (`crates/tod-store/src/journey_changes.rs`'s pattern) so its writes surface as `DataChanged` rows in the journey; a table intentionally left out needs a documented reason at its definition site. `crates/tod-journeys` is the standalone receiver binary (`init`/`pull`/`show`/`stats`) that decrypts and analyzes bundles sent from `tod`; see `doc/journeys/spec.md` for the full format and protocol.
+`crates/tod-journey` defines the append-only record format (`Record`/`Actor`/`Event`) that captures what a user, the app, and agents did, for later analysis and for filing problem reports. Recording happens through `tod_core::journey::record`, which is a no-op when the app is not installed with a journey sink configured — call sites never need to branch on whether journeys are on. **Deferred:** nothing starts the recorder in the app or sends a journey, so new actions need no `UserAction` record until that is taken up again. Any new node-scoped table needs a `journey_changes` trigger (`crates/tod-store/src/journey_changes.rs`'s pattern) so its writes surface as `DataChanged` rows in the journey; a table intentionally left out needs a documented reason at its definition site. `crates/tod-journeys` is the standalone receiver binary (`init`/`pull`/`show`/`stats`) that decrypts and analyzes bundles sent from `tod`; see `doc/journeys/spec.md` for the full format and protocol.
 
-### Unified view (the old app; to port, not to extend)
-
-`crates/deprecated/tod-ui/src/unified/` is the multi-column workbench for supervising
-many nodes at once: `mod.rs` (`UnifiedView`, `ColumnModel`, column
-placement), `panels/` (`DetailsPanel`, `TaskPanel`, `ObligationsPanel`,
-`PlanPanel`, `FindingsPanel`, `SettingsPanel`, `TranscriptPanel`, which the
-task panel's **Watch** opens as the node's **Activity**: its agent sessions,
-gate checks and rounds of the phase's commands, grouped by stay in a phase
-and collapsed until opened, a phase the user chose marked "(user)"; the gate
-checks and command rounds are `tod_store::node_timeline`, synced), and
-`chat_drawer.rs`. Column 1 is always the node tree; a panel opens in the
-first unpinned column from the one it was opened from, or a new column is
-appended, and the same panel already shown is focused instead —
-`ColumnModel::open` is the one place that rule lives; a column the user
-pinned is never unpinned or replaced by it. A task node's default panel is
-the task panel (`doc/ui/task-panel.md`), where its requests are answered.
-**Alt+Q** / **Alt+Shift+Q** jump the tree selection to the next/previous
-node on the user's list (`NodeStanding::on_you()`: waiting on a request, failed,
-stopped, paused or not started, and not deferred), longest-waiting first
-(wrapping), and show it in its task panel by that rule, with keyboard focus
-there so the number keys answer its top request
-(`UnifiedView::advance_waiting`).
+### Who is next, and the runner
 
 **Who is next** is one derived answer per Lifecycle node
 (`tod_core::next_actor`, `doc/lifecycle/next-actor.md`): `Working` (proved by
@@ -1125,21 +1086,21 @@ request, a failure, a stop, a pause, not started; a deferral,
 `tod_core::defer`, only hides it for a while and any new item wakes it),
 `Others` (a review, checks, a merge, a release; with `who`, a retry count and
 an error while a look at GitHub is failing), or `Done`. Every view reads it
-from `next_actor::compute` (the app's `unified/attention_feed.rs` off the UI
+from `next_actor::compute` (the app's `live.rs` off the UI
 thread on every store change, the daemon's tick); none derives its own "who".
 Every failure of what a node waits on ends as `Others` with its error and
 retries or as `You` failed with the error: nothing is logged and dropped
-(`autopilot::github_look_failed`). The tree's status cell is one glyph per
-actor, the strip above it filters by actor, and `tod_core::attention` stays as
-the list of requests behind `You`. The task panel's runner line is a split
-button built by `unified::panels::runner_menu::menu` (Start, Resume, Pause,
+(`autopilot::github_look_failed`). A row shows one glyph per actor, and
+`tod_core::attention` is the list of requests behind `You`. The inspector's
+runner actions are built by `tod_core::runner_menu` (Start, Resume, Pause,
 Stop now, Check now, Migrate to…, Reset environment, Delete sandbox, and so
 on): where the node's Files are decides where its autopilot runs
-(`tod_core::runner_place`), on this machine under `tod-agentd` (`unified/runners.rs`:
-the runs are the daemon's and go on with the app closed;
-`tod_core::autopilot::local`, its conversation shown in `AgentRuns` as hosted
-elsewhere) or, for a node whose Files are a cloud sandbox, as a supervisor in
-that sandbox (`doc/ui/task-panel.md`, "Runner"; `doc/runner-menu/design.md`).
-Migrate to… is the way to move a node between places. See `doc/ui/unified-view.md` for
-the full design (layout, pinning, panels, keys) and
-`doc/ui/unified-view-plan.md` for the work-item breakdown.
+(`tod_core::runner_place`), on this machine under `tod-agentd` (the
+runs are the daemon's and go on with the app closed;
+`tod_core::autopilot::local`) or, for a node whose Files are a cloud sandbox, as a supervisor in
+that sandbox (`doc/runner-menu/design.md`).
+Migrate to… is the way to move a node between places.
+
+The daemon's tick also keeps a cloud node's uncommitted work on the remote
+(`tod_core::checkpoint`: when the node turns to `You`, and every 15 minutes
+while it works), and logs an error when the GitHub token is missing or refused.

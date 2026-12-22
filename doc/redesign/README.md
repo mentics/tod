@@ -25,10 +25,6 @@ Working requirements for the redesign. The workspace should let a user define th
 | [Design mockup](mockup/README.md) | The interactive mockup of the ZGX app, checked in and opened from disk |
 | [Interactive prototype](prototype.md) | Mock data, keyboard bindings to try, and walkthroughs |
 
-[Switching to the ZGX app](switch-over.md) is the plan for making it the only app, and is deleted once done.
-
-[Handoff: follow links, Shepherd, and Resolve blockers](handoff-panels.md) lists what to build next, and is deleted once built.
-
 ## Working in these files
 
 - Give each requirement or constraint a stable ID, a short statement, and an observable acceptance condition. Use `REQ-` for an outcome, `CON-` for a rule that limits how work is done, and `WORK-` for a unit of execution. Reuse the ID when the title changes.
@@ -36,7 +32,7 @@ Working requirements for the redesign. The workspace should let a user define th
 - Record relationships in plain language with links to both endpoints. For example, “`WORK-QUERY-PROTOTYPE` exercises `REQ-QUERY-01`.” Tag assignments and the obligations they apply are explicit in the text.
 - Treat entries here as working requirements. Mark disputed or unsettled behavior as **Open** next to the relevant entry. Track execution in linked work items so a completed task does not close the durable requirement.
 
-The [current architecture](../architecture.md) and [unified view](../ui/unified-view.md) describe the existing application. This folder describes the intended redesign.
+The [architecture](../architecture.md) describes the application behind the window. This folder describes the window, built and intended.
 
 The [native ZGX frontend](../../crates/tod-ui/README.md#collection-panels) opens selected requirements from this directory as items. The Markdown files supply the initial requirement text.
 

@@ -69,6 +69,6 @@ A parked task's inspector says **Parked on** with the incident and its next try;
 - **A picture of the window**, off until the user turns it on, and shown before it is saved. It is of tod's own window as it was before the dialog opened, never the desktop or another program. Only macOS can take one; elsewhere the dialog says so.
 - **Save as**, in Downloads unless changed. The report is a Markdown file, with the picture beside it as a PNG. Saving never replaces a file.
 
-**Where it comes from** — `tod_core::problem_report` collects, takes out credentials and saves; `tod_ui::report` is the dialog. Sending a report waits for journeys ([switch-over](switch-over.md)).
+**Where it comes from** — `tod_core::problem_report` collects, takes out credentials and saves; `tod_ui::report` is the dialog. Sending a report waits for journeys.
 
 **Acceptance** — After an error is logged, choose **Report a problem…**. The error is in the text. Remove a line, turn on the picture, save: the file holds what was shown, without that line, and names the picture beside it.

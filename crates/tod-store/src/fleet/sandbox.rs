@@ -818,29 +818,6 @@ pub fn list_vms(root: &Path) -> Result<Vec<tod_sandbox::vms::Vm>> {
     tod_sandbox::vms::list_managed(&bx, &goldens)
 }
 
-/// The real sandbox a fork source names: `golden` is an alias for `repo`'s
-/// golden ([`Sandboxes::resolve_golden`]; `repo` is a GitHub URL or
-/// `owner/name`), any other name is itself. `golden` with no repository, or
-/// a golden that cannot be resolved, is an error saying why, never the
-/// literal name `golden` (no sandbox is called that). Asks Blaxel: never on
-/// the UI thread.
-pub fn resolve_fork_source(root: &Path, name: &str, repo: Option<&str>) -> Result<String> {
-    fork_source_with(name, || {
-        let repo = repo.ok_or_else(|| anyhow!("the location names no repository, so it is not known whose golden to fork"))?;
-        let slug = crate::cloud_nodes::normalize_repo(repo).ok_or_else(|| anyhow!("{repo:?} is not a GitHub repository"))?;
-        let sandboxes = Sandboxes::load(root)?;
-        let bx = sandboxes.blaxel()?;
-        sandboxes.resolve_golden(&bx, &slug)
-    })
-}
-
-fn fork_source_with(name: &str, resolve_golden: impl FnOnce() -> Result<String>) -> Result<String> {
-    if name != tod_sandbox::config::GOLDEN {
-        return Ok(name.to_string());
-    }
-    resolve_golden().with_context(|| "resolve the golden sandbox that \"golden\" stands for".to_string())
-}
-
 /// The Blaxel workspace and the image new sandboxes start from, as set up
 /// in this data root. Reads the file only.
 pub fn account_settings(root: &Path) -> (String, String) {
@@ -1001,36 +978,12 @@ pub fn sign_in_mode(root: &Path) -> AuthMode {
     Sandboxes::load(root).ok().and_then(|s| s.config.blaxel).map_or(AuthMode::ApiKey, |acct| acct.auth)
 }
 
-/// Whether a Blaxel API key is stored. Reads the OS keyring, which can
-/// prompt: never on the UI thread.
-pub fn has_api_key(root: &Path) -> bool {
-    CredentialStore::from_data_root(root).get(CredentialKind::BlaxelApiKey).is_some()
-}
-
-/// Where the Claude subscription token for autonomous nodes' sandboxes is
-/// kept, if anywhere. Reads the OS keyring, which can prompt: never on the
-/// UI thread.
-pub fn claude_token_backend(root: &Path) -> Option<CredentialBackend> {
-    CredentialStore::from_data_root(root).backend(CredentialKind::ClaudeOauthToken)
-}
-
 /// Store the Claude subscription token (from `claude setup-token`), as a kind
 /// agents cannot read. Touches the keyring: never on the UI thread.
 pub fn set_claude_token(root: &Path, token: &str) -> Result<CredentialBackend> {
     CredentialStore::from_data_root(root)
         .set(CredentialKind::ClaudeOauthToken, token)
         .map_err(|e| anyhow!("could not store the token: {e}"))
-}
-
-/// Forget the stored Claude subscription token. Returns where one is still
-/// found (the environment tod was started from, which it cannot clear).
-/// Touches the keyring: never on the UI thread.
-pub fn clear_claude_token(root: &Path) -> Result<Option<CredentialBackend>> {
-    let store = CredentialStore::from_data_root(root);
-    store
-        .delete(CredentialKind::ClaudeOauthToken)
-        .map_err(|e| anyhow!("could not remove the token: {e}"))?;
-    Ok(store.backend(CredentialKind::ClaudeOauthToken))
 }
 
 /// Sign in with `auth` from now on, storing `api_key` when one is given (in
@@ -1479,18 +1432,6 @@ mod tests {
         assert_eq!(loaded.sandboxes.len(), 1);
         let leftovers: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(leftovers.len(), 1, "{leftovers:?}");
-    }
-
-    #[test]
-    fn the_golden_alias_is_resolved_not_looked_up_as_a_sandbox_name() {
-        use super::fork_source_with;
-        assert_eq!(
-            fork_source_with("golden", || Ok("wsx-golden-2026".into())).unwrap(),
-            "wsx-golden-2026"
-        );
-        assert_eq!(fork_source_with("other", || panic!("not an alias")).unwrap(), "other");
-        let err = fork_source_with("golden", || Err(anyhow!("no golden sandbox is set"))).unwrap_err();
-        assert!(format!("{err:#}").contains("no golden sandbox is set"), "{err:#}");
     }
 
     #[test]

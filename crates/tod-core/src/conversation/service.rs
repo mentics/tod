@@ -31,13 +31,6 @@ impl ConversationService {
             .take_to_cancel(activity)
     }
 
-    /// Indicate that cancellation is being performed by a worker.
-    pub fn set_stopping(&mut self, id: u64, activity: &str) {
-        if let Some(slot) = self.slots.iter_mut().find(|slot| slot.id == id) {
-            slot.status.activity = Some(activity.to_string());
-        }
-    }
-
     fn is_match(
         d: &DriverSlot,
         focus: Focus,
@@ -228,24 +221,12 @@ impl ConversationService {
             .position(|d| Self::is_match(d, focus, protocol, conversation_id))
     }
 
-    pub fn slot_by_index(&self, ix: usize) -> Option<&DriverSlot> {
-        self.slots.get(ix)
-    }
-
     pub fn slot_by_id(&self, id: u64) -> Option<&DriverSlot> {
         self.slots.iter().find(|s| s.id == id)
     }
 
     pub fn status_at(&self, ix: usize) -> Option<ConversationStatus> {
         self.slots.get(ix).map(|s| s.status.clone())
-    }
-
-    /// Whether a conversation running `protocol` on `focus` is working now,
-    /// whichever conversation a caller has open.
-    pub fn protocol_running(&self, focus: Focus, protocol: ProtocolKind) -> bool {
-        self.slots
-            .iter()
-            .any(|d| d.focus == focus && d.protocol == protocol && d.status.running)
     }
 
     /// The slot for `focus`/`protocol`/`conversation_id`, starting a fresh
@@ -337,23 +318,6 @@ impl ConversationService {
             status,
         ));
         Some(self.next_slot)
-    }
-
-    /// The status a slot [`Self::host_elsewhere`] made shows; `false` when it
-    /// is gone (dropped by a view's retention), so the owner hosts it
-    /// again.
-    pub fn update_elsewhere(&mut self, id: u64, status: ConversationStatus) -> bool {
-        match self
-            .slots
-            .iter_mut()
-            .find(|s| s.id == id && s.is_hosted_elsewhere())
-        {
-            Some(slot) => {
-                slot.status = status;
-                true
-            }
-            None => false,
-        }
     }
 
     /// Drop a slot [`Self::host_elsewhere`] made.

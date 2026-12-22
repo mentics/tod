@@ -4,8 +4,7 @@
 //! human" into one shape a view can render without knowing where each item
 //! came from: [`for_node`] answers for one node, [`for_nodes`] answers for a
 //! whole list at once with batched queries (no per-node round trip to the
-//! store), for the node tree's "needs you" filter and sort
-//! (`doc/ui/unified-view-plan.md` "W6. Attention").
+//! store), for the node tree's "needs you" filter and sort.
 //!
 //! Two sources, each documented at its match arm below:
 //! 1. pending decisions (`tod_store::decisions`);
@@ -37,8 +36,7 @@ pub enum AttentionKind {
     PlanStep,
 }
 
-/// Why the agent or runner could not handle the request itself
-/// (`doc/ui/task-panel.md` "Requests"). A fixed set so they can be counted.
+/// Why the agent or runner could not handle the request itself; a fixed set so they can be counted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestReason {
     /// What the user wants is not stated anywhere (the node's purpose or

@@ -10,7 +10,7 @@ pub use tod_store::LogLevel;
 use anyhow::{Context, Result};
 use chrono::DateTime;
 use chrono::Local;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tracing_appender::non_blocking::WorkerGuard;
@@ -154,34 +154,6 @@ pub fn init_stderr() {
 
 pub fn cli_level_locked() -> bool {
     CLI_LEVEL_LOCKED.load(Ordering::Relaxed)
-}
-
-/// Reload the minimum emit level when settings change mid-run (no-op if CLI locked).
-pub fn reload_level(level: LogLevel) -> Result<()> {
-    if cli_level_locked() {
-        return Ok(());
-    }
-    let handle = FILTER_RELOAD
-        .get()
-        .context("logging filter reload handle not initialized")?;
-    handle
-        .reload(level_filter(level))
-        .context("failed to reload log level filter")?;
-    Ok(())
-}
-
-/// Update the on-disk size cap (bytes = kb × 1024) and prune immediately.
-pub fn set_max_size_kb(kb: u64) -> Result<()> {
-    let max_bytes = kb.saturating_mul(1024);
-    MAX_SIZE_BYTES.store(max_bytes, Ordering::Relaxed);
-    if let Some(dir) = LOG_DIR.lock().expect("log dir lock").clone() {
-        prune_log_dir(&dir, max_bytes)?;
-    }
-    Ok(())
-}
-
-pub fn absolute_log_dir(log_dir: &Path) -> PathBuf {
-    std::path::absolute(log_dir).unwrap_or_else(|_| log_dir.to_path_buf())
 }
 
 /// Effective minimum level: CLI if present, else settings, else info.

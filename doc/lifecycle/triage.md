@@ -102,7 +102,7 @@ Answers record who decided (`decision_answers.decided_by`: `user`, `tod`,
 - An escalated request: the brief, the options, a **Discuss** button that opens
   the triage session in the chat drawer. Picking an option answers it directly;
   the number keys never do. Highlighting words and choosing **This is confusing**
-  sends them into the session (see `doc/ui/task-panel.md`, "Request feedback").
+  sends them into the session.
 - **This is confusing** is on every request's text, the access, broken and
   capability briefs included. On one with no triage session (it went straight
   to the user, or triage is off) there is no one to explain it: the flag records

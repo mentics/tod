@@ -55,19 +55,6 @@ pub struct AgentSummary {
     pub last_timestamp_ms: i64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct FleetAgentCounts {
-    pub total: u32,
-    pub processing: u32,
-    pub blocked: u32,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct AgentStatusGroups {
-    pub fleet: FleetAgentCounts,
-    pub traffic_entries: usize,
-}
-
 pub struct AgentTrafficLog {
     entries: Vec<TrafficEntry>,
     next_sequence: u64,
@@ -143,14 +130,6 @@ impl AgentTrafficLog {
 
     pub fn entries(&self) -> &[TrafficEntry] {
         &self.entries
-    }
-
-    pub fn entries_for_agent(&self, agent_id: &str) -> Vec<TrafficEntry> {
-        self.entries
-            .iter()
-            .filter(|e| e.agent_id == agent_id)
-            .cloned()
-            .collect()
     }
 
     pub fn agent_summaries(&self) -> Vec<AgentSummary> {
@@ -243,34 +222,6 @@ pub fn shared_log() -> SharedAgentTrafficLog {
     Arc::new(Mutex::new(AgentTrafficLog::new()))
 }
 
-pub fn format_status_bar(groups: &AgentStatusGroups) -> String {
-    let mut parts = Vec::new();
-
-    if groups.fleet.total > 0 {
-        let mut agents = if groups.fleet.total == 1 {
-            "1 agent".to_string()
-        } else {
-            format!("{} agents", groups.fleet.total)
-        };
-        if groups.fleet.processing > 0 {
-            agents.push_str(&format!(" ({} processing)", groups.fleet.processing));
-        } else if groups.fleet.blocked > 0 {
-            agents.push_str(&format!(" ({} blocked)", groups.fleet.blocked));
-        }
-        parts.push(agents);
-    }
-
-    if parts.is_empty() {
-        if groups.traffic_entries > 0 {
-            format!("Agents · {} logged turns", groups.traffic_entries)
-        } else {
-            "Agents · idle".to_string()
-        }
-    } else {
-        parts.join(" · ")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,18 +246,5 @@ mod tests {
         let grouped = log.agents_grouped();
         assert_eq!(grouped.len(), 1);
         assert_eq!(grouped[&AgentCategory::Fleet].len(), 2);
-    }
-
-    #[test]
-    fn status_bar_shows_grouped_counts() {
-        let text = format_status_bar(&AgentStatusGroups {
-            fleet: FleetAgentCounts {
-                total: 3,
-                processing: 1,
-                blocked: 0,
-            },
-            traffic_entries: 10,
-        });
-        assert!(text.contains("3 agents"));
     }
 }
