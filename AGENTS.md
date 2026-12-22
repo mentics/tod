@@ -584,7 +584,9 @@ agents: the judging sessions' send-back (**Agent send-back** above).
 app's freeform chats run in the daemon through this same driver, any number at
 once and several about one item, and go on after the app closes. The app only
 shows them: a panel reads `chat::page` and follows `Event::Chat`, and sends
-through the daemon. No agent process starts before a message is sent, and only
+through the daemon. A message sent while the agent replies is queued
+(`chat_queue`) and the host sends it when the reply ends; a failed or stopped
+reply holds the queue for the user. No agent process starts before a message is sent, and only
 the one picked (Claude, Codex, Cursor, Antigravity). Never put a transport,
 provider rule or transcript in a UI crate.
 

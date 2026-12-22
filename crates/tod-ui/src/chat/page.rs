@@ -5,7 +5,7 @@ use serde_json::{Value as Json, json};
 use tod_agent::{AgentPlatform, ReplyPart};
 use tod_core::chat::{Chat, Provider};
 use tod_store::{
-    chats::Live,
+    chats::{Live, Queued},
     conversation::{Turn, TurnRole},
 };
 use uuid::Uuid;
@@ -46,6 +46,11 @@ pub(super) fn value(json: Json) -> Value {
 
 pub(super) fn args(v: &Value) -> Json {
     serde_json::from_str(&v.to_json()).unwrap_or(Json::Null)
+}
+
+/// The queued message a request of the page's names.
+pub(super) fn item(request: &Json) -> Result<Uuid, String> {
+    request["item"].as_str().and_then(|id| id.parse().ok()).ok_or_else(|| "The queued message is missing.".into())
 }
 
 fn clock(ms: i64) -> String {
@@ -242,6 +247,23 @@ pub(super) fn messages(
     Json::Array(rows)
 }
 
+/// The messages waiting, without `sending`, which is on its way: the
+/// transcript shows that one. `editing` is the one this panel edits.
+pub(super) fn queue(queue: &[Queued], sending: Option<Uuid>, editing: Option<Uuid>) -> Json {
+    queue
+        .iter()
+        .filter(|queued| Some(queued.id) != sending)
+        .map(|queued| {
+            json!({
+                "id": queued.id,
+                "text": queued.send.text,
+                "at": queued.at as f64 / 1000.,
+                "editing": Some(queued.id) == editing,
+            })
+        })
+        .collect()
+}
+
 /// The session as the page reads it.
 pub(super) fn session(
     id: Uuid,
@@ -249,6 +271,7 @@ pub(super) fn session(
     launch: &tod_agent::AgentLaunchOptions,
     live: Option<&Live>,
     notice: Option<&str>,
+    queue: Json,
 ) -> Json {
     let mut session = json!({
         "id": id,
@@ -262,7 +285,7 @@ pub(super) fn session(
         "effort": launch.effort,
         "model_label": launch.model,
         "running": live.is_some_and(|live| live.running),
-        "queue": [],
+        "queue": queue,
         "tasks": [],
         "todos": [],
     });
@@ -343,6 +366,7 @@ mod tests {
             permission: None,
             error: None,
             launch: None,
+            queued: None,
         }
     }
 
@@ -357,6 +381,25 @@ mod tests {
         assert_eq!(rows[0]["id"], "m1");
         assert_eq!(rows[0]["waiting"], "working");
         assert_eq!(rows.as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_queue_leaves_out_the_message_on_its_way() {
+        let queued = |text: &str| Queued {
+            id: Uuid::new_v4(),
+            send: tod_store::chats::Send {
+                conversation: Uuid::nil(),
+                focus: tod_store::conversation::Focus::Node(Uuid::nil()),
+                text: text.into(),
+                launch: None,
+                request: None,
+            },
+            at: 2000,
+        };
+        let all = [queued("one"), queued("two")];
+        let rows = queue(&all, Some(all[0].id), Some(all[1].id));
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert_eq!((rows[0]["text"].as_str(), rows[0]["editing"].as_bool()), (Some("two"), Some(true)));
     }
 
     #[test]

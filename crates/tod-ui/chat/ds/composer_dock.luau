@@ -848,14 +848,11 @@ local function queue_row(q: Queued, i: () -> number, last: () -> boolean, row: S
 		local s = props.can_steer
 		return if type(s) == "function" then s() else s == true
 	end
-	-- Its one action: Send now for a message with cargo (it interrupts),
-	-- Steer where the agent takes a word mid-turn, else Send next. (Its
-	-- kind; `words`, as it reads.)
+	-- Its one action: Steer where the agent takes a word mid-turn, else Send
+	-- now, which interrupts (tod's queue sends the next one by itself, so
+	-- there is no Send next). (Its kind; `words`, as it reads.)
 	local function action(): string
-		if now().cargo and #(now().cargo :: { cargo.Item }) > 0 then
-			return "send_now"
-		end
-		return if steer() then "steer" else "send_next"
+		return if steer() then "steer" else "send_now"
 	end
 	local function words(): string
 		return locale.s(`ds.composer_dock.{action()}`)

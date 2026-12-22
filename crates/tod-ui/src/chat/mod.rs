@@ -21,7 +21,7 @@ use serde_json::json;
 use tod_agent::AgentLaunchOptions;
 use tod_core::chat::{Mark, Overview, Page};
 use tod_store::{
-    chats::{Live, Send},
+    chats::{Live, QueueOp, Send},
     conversation::{Focus, TurnRole},
 };
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -305,6 +305,8 @@ struct Sending {
     row: page::Sending,
     /// The last stored turn when it was sent: its own turn comes after.
     after: i64,
+    /// The queued message it was.
+    queued: Option<Uuid>,
 }
 
 impl Shown {
@@ -353,6 +355,29 @@ impl Shown {
             }
             None => live,
         };
+        self.follow_queued();
+    }
+
+    /// A queued message whose turn began leaves the queue for the transcript.
+    /// Its row keeps the message's id, which the page follows it by; one that
+    /// did not get there is back in the queue.
+    fn follow_queued(&mut self) {
+        let on_its_way = self.live.as_ref().filter(|live| live.running).and_then(|live| Some((live.queued?, live.started_at)));
+        self.sending = self.sending.take().filter(|sending| sending.queued.is_none() || sending.queued == on_its_way.map(|(item, _)| item));
+        let Some((item, started)) = on_its_way else { return };
+        let Some(chat) = self.page.as_ref().and_then(|page| page.chat.as_ref()) else { return };
+        if let Some(turn) = chat.turns.iter().find(|turn| turn.role == TurnRole::User && turn.created_at >= started) {
+            self.sent.insert(turn.seq, item.to_string());
+            self.sending = None;
+        } else if self.sending.is_none()
+            && let Some(queued) = chat.queue.iter().find(|queued| queued.id == item)
+        {
+            self.sending = Some(Sending {
+                row: page::Sending { id: item.to_string(), text: queued.send.text.clone(), at: started },
+                after: chat.last_seq(),
+                queued: Some(item),
+            });
+        }
     }
 }
 
@@ -374,6 +399,10 @@ pub(crate) struct Panel {
     improving: Signal<bool>,
     improve_text: Signal<String>,
     improve_notice: Signal<String>,
+    /// The queued message being edited here.
+    editing: Rc<Cell<Option<Uuid>>>,
+    /// Who this panel is to the queue's edit holds.
+    editor: Uuid,
 }
 
 impl Panel {
@@ -419,6 +448,8 @@ impl Panel {
             improving: runtime.signal(false),
             improve_text: runtime.signal(String::new()),
             improve_notice: runtime.signal(String::new()),
+            editing: Rc::default(),
+            editor: Uuid::new_v4(),
         };
         panel.publish();
         panel.answer_page();
@@ -467,6 +498,75 @@ impl Panel {
                 Ok(Value::Nil)
             }
         });
+        let queue = handle.clone();
+        self.host.async_action("chat.queue", move |request| {
+            let panel = queue.panel();
+            async move {
+                let request = page::args(&request);
+                let panel = panel.ok_or("This conversation's panel is closed.")?;
+                let id = panel.accepts(request["id"].as_str())?;
+                let item = page::item(&request)?;
+                let op = match request["op"].as_str() {
+                    Some("send") => QueueOp::SendNow { item },
+                    Some("remove") => QueueOp::Remove { item },
+                    Some("move") => {
+                        // The page's numbers are floats.
+                        let to = request["to"].as_f64().filter(|to| *to >= 1.).ok_or("The message's new place is missing.")?;
+                        QueueOp::Move { item, to: to as usize }
+                    }
+                    other => return Err(format!("{other:?} is not something the queue does.")),
+                };
+                let result = panel.chats.0.source.queue(id, op).await;
+                panel.queue_result(result)?;
+                Ok(Value::Nil)
+            }
+        });
+        let edit = handle.clone();
+        self.host.async_action("chat.queue_edit", move |request| {
+            let (panel, handle) = (edit.panel(), edit.clone());
+            async move {
+                let request = page::args(&request);
+                let panel = panel.ok_or("This conversation's panel is closed.")?;
+                let id = panel.accepts(request["id"].as_str())?;
+                let item = page::item(&request)?;
+                panel.chats.0.source.queue(id, QueueOp::Edit { item, by: panel.editor }).await?;
+                let text = panel
+                    .shown
+                    .with_untracked(|shown| Some(shown.as_ref()?.chat()?.queue.iter().find(|queued| queued.id == item)?.send.text.clone()));
+                let Some(text) = text else {
+                    panel.chats.0.source.queue(id, QueueOp::Release { item, by: panel.editor }).await?;
+                    return Err("Another conversation was opened here. Try again.".into());
+                };
+                panel.editing.set(Some(item));
+                panel.publish();
+                handle.hold_edit(id, item);
+                Ok(page::value(json!({ "text": text, "attachments": [] })))
+            }
+        });
+        let finish = handle.clone();
+        self.host.async_action("chat.queue_finish", move |request| {
+            let panel = finish.panel();
+            async move {
+                let request = page::args(&request);
+                let panel = panel.ok_or("This conversation's panel is closed.")?;
+                // The conversation edited, which the panel may have left since.
+                let id = request["id"].as_str().and_then(|id| id.parse().ok()).ok_or("The conversation is missing.")?;
+                let item = page::item(&request)?;
+                let by = panel.editor;
+                let op = match request["action"].as_str() {
+                    Some("commit") => {
+                        let text = request["text"].as_str().unwrap_or_default().trim().to_string();
+                        QueueOp::Save { item, by, text }
+                    }
+                    Some("cancel") => QueueOp::Release { item, by },
+                    other => return Err(format!("{other:?} does not end an edit.")),
+                };
+                panel.editing.set(None);
+                panel.publish();
+                panel.chats.0.source.queue(id, op).await?;
+                Ok(Value::Nil)
+            }
+        });
         let respond = handle;
         self.host.async_action("chat.respond", move |request| {
             let panel = respond.panel();
@@ -486,7 +586,7 @@ impl Panel {
         });
         // The agent and its settings are picked above the page.
         self.host.async_action("chat.configure", |_| async { Ok(Value::Nil) });
-        for name in ["chat.queue", "chat.warm", "chat.retry"] {
+        for name in ["chat.warm", "chat.retry"] {
             self.host.async_action(name, move |_| async move { Err(format!("{name} is unavailable in this panel")) });
         }
     }
@@ -508,10 +608,6 @@ impl Panel {
         let mut send = None;
         self.shown.update(|shown| {
             let Some(shown) = shown else { return };
-            if shown.running() {
-                return;
-            }
-            shown.error = None;
             send = Some(Send {
                 conversation: id,
                 focus: Focus::Node(shown.ask.about.node),
@@ -519,6 +615,11 @@ impl Panel {
                 launch: shown.chosen(),
                 request: shown.ask.about.request,
             });
+            if shown.running() {
+                // It goes to the queue, which the store then shows.
+                return;
+            }
+            shown.error = None;
             shown.sending = Some(Sending {
                 row: page::Sending {
                     id: message.map_or_else(|| Uuid::new_v4().to_string(), str::to_string),
@@ -526,16 +627,31 @@ impl Panel {
                     at: chrono::Utc::now().timestamp_millis(),
                 },
                 after: shown.last_seq(),
+                queued: None,
             });
         });
-        let send = send.ok_or("The agent is still replying here. Stop it or wait, or start a new conversation.")?;
+        let send = send.ok_or("No conversation is open.")?;
         self.publish();
         let result = self.chats.0.source.send(send).await;
-        if result.is_err() {
-            // The page keeps the words: the message was not sent.
+        if !matches!(result, Ok(false)) {
+            // Refused, and the page keeps the words; or queued, since the agent
+            // had begun another reply that was not shown here yet.
             self.shown.update(|shown| {
                 if let Some(shown) = shown.as_mut().filter(|shown| shown.id == Some(id)) {
-                    shown.sending = None;
+                    shown.sending = shown.sending.take().filter(|sending| sending.queued.is_some());
+                }
+            });
+            self.publish();
+        }
+        result.map(drop)
+    }
+
+    /// Show why the queue did not change; the page says so only for a send.
+    fn queue_result(&self, result: Result<(), String>) -> Result<(), String> {
+        if let Err(error) = &result {
+            self.shown.update(|shown| {
+                if let Some(shown) = shown {
+                    shown.error = Some(error.clone());
                 }
             });
             self.publish();
@@ -678,6 +794,11 @@ impl Panel {
         if was_running && now.as_ref().is_some_and(|live| !live.running) {
             // It ended while this was read: only the next read has its reply.
             self.reading.again.set(true);
+        } else if let Some(live) = &now
+            && read_with.iter().any(|old| old.conversation == id && old.started_at != live.started_at)
+        {
+            // So did a reply before a queued message's.
+            self.reading.again.set(true);
             return;
         }
         let mut first_turn = None;
@@ -711,7 +832,13 @@ impl Panel {
     fn take(&self, news: &HashMap<Uuid, Live>) {
         let Some(id) = self.shown.with_untracked(|shown| shown.as_ref()?.id) else { return };
         let Some(live) = news.get(&id) else { return };
-        if live.running {
+        // A queued message's turn follows the one shown: its reply is in the
+        // store too, and stays on screen until it is read.
+        let next = self
+            .shown
+            .with_untracked(|shown| shown.as_ref()?.live.as_ref().map(|shown| shown.running && shown.started_at != live.started_at))
+            .unwrap_or(false);
+        if live.running && !next {
             self.shown.update(|shown| {
                 if let Some(shown) = shown {
                     shown.set_live(Some(live.clone()));
@@ -739,7 +866,9 @@ impl Panel {
                         .clone()
                         .or_else(|| shown.chat()?.error.clone())
                         .or_else(|| if shown.chat().is_none() { shown.live.as_ref()?.error.clone() } else { None });
-                    page::session(id, &title, &launch, shown.live.as_ref(), notice.as_deref())
+                    let sending = shown.sending.as_ref().and_then(|sending| sending.queued).or_else(|| shown.live.as_ref()?.queued);
+                    let queue = page::queue(shown.chat().map_or(&[], |chat| &chat.queue), sending, self.editing.get());
+                    page::session(id, &title, &launch, shown.live.as_ref(), notice.as_deref(), queue)
                 }
             };
             let messages = page::messages(
@@ -866,6 +995,25 @@ struct PanelHandle {
 impl PanelHandle {
     fn panel(&self) -> Option<Panel> {
         self.chats.upgrade()?.panels.borrow().get(&self.slot).cloned()
+    }
+
+    /// Keep the message `item` from being sent while it is edited here.
+    fn hold_edit(&self, conversation: Uuid, item: Uuid) {
+        let (Some(panel), handle) = (self.panel(), self.clone()) else { return };
+        panel.chats.0.tasks.spawn(async move {
+            loop {
+                let Some(wait) = handle.panel().map(|panel| panel.chats.0.source.after(tod_core::chat::host::EDIT_HOLD / 3)) else { return };
+                let waited = wait.await;
+                let Some(panel) = handle.panel().filter(|panel| panel.editing.get() == Some(item)) else { return };
+                let held = match waited {
+                    Ok(()) => panel.chats.0.source.queue(conversation, QueueOp::Edit { item, by: panel.editor }).await,
+                    Err(error) => Err(error),
+                };
+                if panel.editing.get() == Some(item) && panel.queue_result(held).is_err() {
+                    return;
+                }
+            }
+        });
     }
 }
 

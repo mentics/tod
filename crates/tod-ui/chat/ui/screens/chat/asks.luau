@@ -74,6 +74,10 @@ function M.queue_edits(e: Edits): { [string]: any }
 		end)
 		store.queue_finish(id, now.item, action, if action == "commit" then words else nil, if action == "commit" then files else nil):after(function() end, function(err: any)
 			local why = err and err.message
+			-- (Never lost: the words are back in the composer, if it's free.)
+			if action == "commit" and e.text:peek() == "" then
+				e.text:set(words)
+			end
 			e.say("danger", if why == "conflict" then "chat.composer.edit_conflict" else "chat.composer.edit_not_saved")
 		end)
 	end

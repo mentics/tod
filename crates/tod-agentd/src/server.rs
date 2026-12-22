@@ -393,7 +393,7 @@ fn watch_lifetime(shared: Arc<Shared>, root: std::path::PathBuf, port: u16) {
         }
         let root_exists = root.exists();
         let has_work = root_exists
-            && (shared.chats.has_running() || shared.runners.has_active_or_scheduled_work().unwrap_or_else(|err| {
+            && (shared.chats.has_work() || shared.runners.has_active_or_scheduled_work().unwrap_or_else(|err| {
                 tracing::warn!("tod-agentd: cannot check scheduled work before idle exit: {err:#}");
                 true
             }));
@@ -567,7 +567,11 @@ fn execute(shared: &Shared, command: Command) -> Response {
             let states: Vec<RunnerState> = shared.runners.snapshot();
             Response::value(serde_json::to_value(states).unwrap_or_default())
         }
-        Command::ChatSend { send } => crate::chats::answer(shared.chats.send(send)),
+        Command::ChatSend { send } => match shared.chats.send(send) {
+            Ok(queued) => Response::value(queued.into()),
+            Err(error) => Response::err(format!("{error:#}")),
+        },
+        Command::ChatQueue { conversation, op } => crate::chats::answer(shared.chats.queue(conversation, op)),
         Command::ChatCancel { conversation } => crate::chats::answer(shared.chats.cancel(conversation)),
         Command::ChatRespond { conversation, run, option } => {
             crate::chats::answer(shared.chats.respond(conversation, run, &option))

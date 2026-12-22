@@ -5,7 +5,9 @@
 //! `chat_state` has a row for a conversation from the first message sent to
 //! it through the host. It is this machine's own bookkeeping (what the user
 //! picked and has read here), so it is neither synced nor journaled; the
-//! messages themselves are, with the conversation.
+//! messages themselves are, with the conversation. `chat_queue` holds the
+//! messages sent while the agent was still replying, until each is sent; it is
+//! this machine's too, since only the daemon here can send them.
 
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -24,6 +26,14 @@ pub const CREATE_TABLES: &str = "
         seen_seq    INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS idx_chat_state_request ON chat_state(request_id);
+    CREATE TABLE IF NOT EXISTS chat_queue (
+        id BLOB PRIMARY KEY NOT NULL,
+        conversation_id BLOB NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        position    INTEGER NOT NULL,
+        message     TEXT NOT NULL,
+        queued_at   INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_chat_queue_conversation ON chat_queue(conversation_id, position);
     CREATE TABLE IF NOT EXISTS chat_models (
         platform    TEXT PRIMARY KEY NOT NULL,
         models      TEXT NOT NULL,
@@ -48,6 +58,33 @@ pub struct Send {
     pub request: Option<Uuid>,
 }
 
+/// A message waiting for the conversation's reply to end.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Queued {
+    pub id: Uuid,
+    pub send: Send,
+    /// When it was queued (ms).
+    pub at: i64,
+}
+
+/// What the user does with a conversation's queued message `item`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum QueueOp {
+    /// Send it now, stopping the reply in flight.
+    SendNow { item: Uuid },
+    /// Make it number `to` (from 1).
+    Move { item: Uuid, to: usize },
+    Remove { item: Uuid },
+    /// Keep it from being sent while `by` edits it. The hold ends by itself
+    /// unless it is asked for again (`tod_core::chat::host::EDIT_HOLD`).
+    Edit { item: Uuid, by: Uuid },
+    /// End the edit, with its new words.
+    Save { item: Uuid, by: Uuid, text: String },
+    /// End the edit, leaving it as it was.
+    Release { item: Uuid, by: Uuid },
+}
+
 /// What a hosted chat is doing now. The finished turns are in the store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Live {
@@ -70,6 +107,10 @@ pub struct Live {
     /// What the turn was started on.
     #[serde(default)]
     pub launch: Option<AgentLaunchOptions>,
+    /// The queued message the turn is for; it leaves the queue once it is in
+    /// the transcript.
+    #[serde(default)]
+    pub queued: Option<Uuid>,
 }
 
 /// What `chat_state` holds for one conversation.
@@ -99,9 +140,12 @@ pub struct Imported {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
     /// A message is about to go to the conversation: keep what it runs on and
-    /// what it is about. The user has read all there is so far.
+    /// what it is about. The user has read all there is so far, unless it was
+    /// `queued`.
     Sent {
         conversation: Uuid,
+        #[serde(default)]
+        queued: bool,
         #[serde(default)]
         launch: Option<AgentLaunchOptions>,
         #[serde(default)]
@@ -112,6 +156,14 @@ pub enum Op {
     /// The host stopped without finishing these turns: every chat of its own
     /// still waiting on an agent gets an error turn saying `body`.
     CloseInterrupted { body: String },
+    /// Put a message at the end of its conversation's queue.
+    Enqueue { id: Uuid, send: Send, at: i64 },
+    /// Change a queued message's words.
+    Requeue { id: Uuid, text: String },
+    /// Take a message out of the queue.
+    Unqueue { id: Uuid },
+    /// The order of a conversation's queued messages.
+    OrderQueue { ids: Vec<Uuid> },
     /// What `platform` offered when a session last opened on this machine.
     Models { platform: String, models: Vec<String>, efforts: Vec<String>, at: i64 },
     /// Bring in a conversation kept outside the database. One already here is
@@ -126,17 +178,19 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
         bail!("a chat's choices and read marks are the user's; an agent session cannot change them");
     }
     match op {
-        Op::Sent { conversation, launch, request } => {
+        Op::Sent { conversation, queued, launch, request } => {
             conn.execute(
                 "INSERT INTO chat_state (conversation_id, request_id, launch, seen_seq)
                  VALUES (?1, ?2, ?3, (SELECT COALESCE(MAX(seq), 0) FROM conversation_turns WHERE conversation_id = ?1))
                  ON CONFLICT(conversation_id) DO UPDATE SET
                     request_id = COALESCE(chat_state.request_id, excluded.request_id),
-                    launch = excluded.launch, seen_seq = excluded.seen_seq",
+                    launch = excluded.launch,
+                    seen_seq = CASE WHEN ?4 THEN chat_state.seen_seq ELSE excluded.seen_seq END",
                 params![
                     uuid_to_blob(*conversation),
                     request.map(uuid_to_blob),
                     launch.as_ref().map(serde_json::to_string).transpose()?,
+                    queued,
                 ],
             )?;
             Ok(serde_json::Value::Null)
@@ -163,6 +217,41 @@ pub fn run_op(conn: &Connection, actor: &str, op: &Op) -> Result<serde_json::Val
                 repo.append_turn(*id, TurnRole::Error, body)?;
             }
             Ok(serde_json::json!(ids))
+        }
+        Op::Enqueue { id, send, at } => {
+            conn.execute(
+                "INSERT INTO chat_queue (id, conversation_id, position, message, queued_at)
+                 VALUES (?1, ?2, (SELECT COALESCE(MAX(position), 0) + 1 FROM chat_queue WHERE conversation_id = ?2), ?3, ?4)",
+                params![uuid_to_blob(*id), uuid_to_blob(send.conversation), serde_json::to_string(send)?, at],
+            )?;
+            Ok(serde_json::Value::Null)
+        }
+        Op::Requeue { id, text } => {
+            let message: Option<String> = conn
+                .query_row("SELECT message FROM chat_queue WHERE id = ?1", params![uuid_to_blob(*id)], |row| row.get(0))
+                .optional()?;
+            let Some(message) = message else { bail!("that message is no longer queued") };
+            let send = Send { text: text.clone(), ..serde_json::from_str(&message)? };
+            conn.execute(
+                "UPDATE chat_queue SET message = ?2 WHERE id = ?1",
+                params![uuid_to_blob(*id), serde_json::to_string(&send)?],
+            )?;
+            Ok(serde_json::Value::Null)
+        }
+        Op::Unqueue { id } => {
+            if conn.execute("DELETE FROM chat_queue WHERE id = ?1", params![uuid_to_blob(*id)])? == 0 {
+                bail!("that message is no longer queued");
+            }
+            Ok(serde_json::Value::Null)
+        }
+        Op::OrderQueue { ids } => {
+            for (ix, id) in ids.iter().enumerate() {
+                conn.execute(
+                    "UPDATE chat_queue SET position = ?2 WHERE id = ?1",
+                    params![uuid_to_blob(*id), ix as i64 + 1],
+                )?;
+            }
+            Ok(serde_json::Value::Null)
         }
         Op::Models { platform, models, efforts, at } => {
             conn.execute(
@@ -222,6 +311,40 @@ pub fn state(conn: &Connection, conversation: Uuid) -> Result<Option<State>> {
         )
         .optional()?;
     row.map(|(request, launch, seen_seq)| Ok(State { request, launch: launch_of(launch)?, seen_seq })).transpose()
+}
+
+/// The messages waiting in `conversation`, the next one first.
+pub fn queue(conn: &Connection, conversation: Uuid) -> Result<Vec<Queued>> {
+    conn.prepare("SELECT id, message, queued_at FROM chat_queue WHERE conversation_id = ?1 ORDER BY position")?
+        .query_map(params![uuid_to_blob(conversation)], |row| {
+            Ok((blob_to_uuid_sql(&row.get::<_, Vec<u8>>(0)?)?, row.get::<_, String>(1)?, row.get(2)?))
+        })?
+        .map(|row| {
+            let (id, message, at) = row?;
+            Ok(Queued { id, send: serde_json::from_str(&message)?, at })
+        })
+        .collect()
+}
+
+/// Every conversation with messages waiting.
+pub fn queued_conversations(conn: &Connection) -> Result<Vec<Uuid>> {
+    Ok(conn
+        .prepare("SELECT DISTINCT conversation_id FROM chat_queue")?
+        .query_map([], |row| blob_to_uuid_sql(&row.get::<_, Vec<u8>>(0)?))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Whether the conversation's last turn failed or was stopped. Its queue then
+/// waits for the user instead of going on.
+pub fn ended_badly(conn: &Connection, conversation: Uuid) -> Result<bool> {
+    let last: Option<String> = conn
+        .query_row(
+            "SELECT role FROM conversation_turns WHERE conversation_id = ?1 ORDER BY seq DESC LIMIT 1",
+            params![uuid_to_blob(conversation)],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(last.as_deref() == Some(TurnRole::Error.as_str()))
 }
 
 /// Every chat with a finished turn the user has not seen, with its focus node

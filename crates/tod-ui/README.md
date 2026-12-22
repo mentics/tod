@@ -471,6 +471,12 @@ and the item's chat appears in a conversation slot. Each slot is a panel of
 its own (`chat::Panel`). The clock lists the item's conversations with their
 marks, and **New conversation** starts another, at any time.
 
+A message sent while the agent replies is queued in `tod.db` and goes when the
+reply ends, one at a time, whether or not a window is open. The queue sits above
+the composer: drag to reorder, edit, remove, or **Send now**, which stops the
+reply. A reply that failed or was stopped holds the queue until the user sends
+something in that conversation. A message being edited is not sent meanwhile.
+
 The panel only shows core's data: it reads `tod_core::chat::page` through
 `chat::Source`, and sends, stops and answers through `tod-agentd`, which runs
 every conversation and keeps running them after the window closes. Point a
@@ -573,7 +579,8 @@ return to the decision card to record your answer.
 - [collection](src/collection/) owns the collection panel views, shared saved
   config, and per-slot navigation state.
 
-Run the native smoke test with `cargo run -p tod -- --smoke-test`; it prints
+Run the native smoke test with `ZGX_OFFSCREEN=1 cargo run -p tod -- --smoke-test`
+(on screen, the real mouse and focus can reach its window and fail a click); it prints
 "Native ZGX palette and collection checks passed". Its writes never reach a store:
 the saved collections' writer, the inspector's tags and links, and the improvement,
 draft and Shepherd ops are in-memory recorders ([smoke_support.rs](src/smoke_support.rs)).
