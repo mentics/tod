@@ -8,7 +8,7 @@ use crate::list::InView;
 use super::{
     Item, SavedCollection, Slot, control, decision, decision_cards,
     draft::{self, Draft, Drafts},
-    model,
+    model, stuck,
 };
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc, sync::Arc};
 use zgx::{
@@ -60,9 +60,6 @@ pub(super) struct Blockers {
     recorder: super::shepherd::Recorder,
     watch: Rc<RefCell<Option<zgx::reactive::Effect>>>,
 }
-
-/// The status of a task with a request waiting on the user.
-const NEEDS_DECISION: &str = "Needs a decision";
 
 /// Whether the task waits on the user for its draft, not a decision.
 fn is_draft(saved: &SavedCollection, item: &Item) -> bool {
@@ -120,12 +117,7 @@ pub(super) fn queue(
         let mine = decision::for_item(&decisions, &item.id);
         let asks = mine.iter().any(|d| d.is_open());
         let ready = item.status == READY_FOR_YOU && !resolved.contains(item.id.as_ref());
-        // "Needs a decision" with no question at all: a plan step handed back
-        // to the user (`tod_core::attention`). It waits on them all the same.
-        // (A decision just answered here leaves the queue at once, before the
-        // status catches up.)
-        let handoff = mine.is_empty() && item.status == NEEDS_DECISION;
-        if !asks && !ready && !handoff {
+        if !asks && !ready {
             if mine.iter().any(|d| d.trying) {
                 out.trying.push(item);
             }
@@ -198,6 +190,7 @@ impl Blockers {
                 reader.brief_scroll.set(0.);
                 reader.own.set(false);
                 reader.part.set(0);
+                stuck::stop(&reader.saved, reader.slot);
             }
             reader.shown.set(under.clone());
             let current = under.filter(|item| is_draft(&reader.saved, item)).map(|item| item.id);
@@ -371,8 +364,11 @@ impl Blockers {
     /// Enter on a decision: write an answer in the user's own words.
     fn write_own(&self) -> bool {
         let Some(item) = self.current() else { return false };
-        if open_decision(&self.saved, &item.id).is_none() {
-            return false;
+        match open_decision(&self.saved, &item.id) {
+            Some(open) if open.kind == decision::Kind::Choice => {}
+            // Enter goes to the credential's value.
+            Some(open) if open.kind == decision::Kind::Credential => return self.answer(0),
+            _ => return false,
         }
         self.own_text.set(String::new());
         self.own.set(true);
@@ -430,6 +426,11 @@ impl Blockers {
         self.put((at as isize + by).clamp(0, all.len() as isize - 1) as usize);
     }
 
+    /// The smoke test's way back to the top of the queue.
+    pub(super) fn focus_first(&self) {
+        self.cursor.set((None, 0));
+    }
+
     /// Skip: change nothing, move it to "Skipped for now", go on to the next.
     pub(super) fn skip(&self) {
         let Some(item) = self.current() else { return };
@@ -466,17 +467,25 @@ impl Blockers {
         let Some(open) = open_decision(&self.saved, &item.id) else {
             return false;
         };
-        if index >= open.options.len() {
+        if index >= open.keys() {
             return false;
+        }
+        if open.kind != decision::Kind::Choice {
+            // Its task stays under the cursor until the answer is recorded.
+            self.saved.answer(self.slot, &open.id, index);
+            return true;
         }
         let at = self.all().iter().position(|i| i.id == item.id).unwrap_or(0);
         // Once answered the task leaves the queue: the cursor goes on to the next.
         self.cursor.set((None, at));
-        self.saved.answer(&open.id.to_string(), index);
+        self.saved.answer(self.slot, &open.id, index);
         true
     }
 
     fn key(&self, key: &Key) -> bool {
+        if self.current().is_some_and(|item| stuck::typing(&self.saved, self.slot, &item.id)) {
+            return false;
+        }
         // While an answer or a note is written only Enter and Escape are the panel's.
         if self.own.get() {
             match key {
@@ -537,7 +546,7 @@ impl Blockers {
             },
             Key::Character(c) => {
                 let options =
-                    self.current().and_then(|item| open_decision(&self.saved, &item.id)).map_or(0, |d| d.options.len());
+                    self.current().and_then(|item| open_decision(&self.saved, &item.id)).map_or(0, |d| d.keys());
                 return decision::option_for_key(c, options).is_some_and(|index| self.answer(index));
             }
             _ => return false,
@@ -695,6 +704,10 @@ impl Blockers {
             .h_full()
             .focusable(true)
             .accessible_label("Resolve blockers")
+            .on_mount({
+                let saved = self.saved.clone();
+                move |node| saved.stuck.panel(slot, node.clone())
+            })
             .on_event(move |event| {
                 if event.phase == EventPhase::Bubble {
                     return;
@@ -799,7 +812,9 @@ impl Blockers {
             move || {
                 who.asked().and_then(|open| {
                     let mut who = Vec::new();
-                    if let Some(asked_by) = &open.brief.asked_by {
+                    if open.kind == decision::Kind::Choice
+                        && let Some(asked_by) = &open.brief.asked_by
+                    {
                         who.push(format!("Asked by the {asked_by} agent"));
                     }
                     if open.brief.triaged {
@@ -829,25 +844,7 @@ impl Blockers {
             },
             move |id, _| {
                 let id = id?;
-                let read = read.clone();
-                let handoff = switch_or_none(
-                    move || {
-                        let mine = read.mine();
-                        let status = read.shown.with(|item| item.as_ref().map(|item| item.status));
-                        status == Some(NEEDS_DECISION) && mine.is_empty()
-                    },
-                    move |handed, _| {
-                        handed.then(|| {
-                            text("A plan step was handed back to you: it is blocked, or only partly done. Discuss it with an agent (D), or see the step in the task's inspector.")
-                                .id(slot.id("blocker-handoff"))
-                                .w_full()
-                                .text_wrap(true)
-                                .text_size(crate::theme::TEXT_SM)
-                                .text_color(tok::TEXT_SECONDARY)
-                        })
-                    },
-                );
-                Some(column().w_full().gap(10.).child(decision_cards(slot, &saved, &id, false)).child(handoff))
+                Some(decision_cards(slot, &saved, &id, false))
             },
         );
 
@@ -906,7 +903,7 @@ impl Blockers {
         let (read, draw) = (self.clone(), self.clone());
         let field = switch_or_none(
             move || {
-                let open = read.mine().into_iter().find(|d| d.is_open());
+                let open = read.mine().into_iter().find(|d| d.is_open()).filter(|d| d.kind == decision::Kind::Choice);
                 open.map(|open| (open.id.to_string(), read.own.get()))
             },
             move |open, _| open.map(|(_, writing)| draw.own_row(writing)),
@@ -927,7 +924,7 @@ impl Blockers {
                 })
             },
         );
-        let foot = column().w_full().px(12.).pt(8.).gap(6.).child(field).child(refused);
+        let foot = column().w_full().px(12.).pt(8.).gap(6.).child(field).child(refused).child(stuck::warning(slot, &self.saved, None));
 
         let bar_button = |id: &str, label: &str, key: &str| {
             button()

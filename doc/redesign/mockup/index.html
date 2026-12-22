@@ -1154,10 +1154,10 @@ button.zw-navto:hover { background: var(--selected); }
     var d = p.decision;
     if (d.answer) return '<div class="z-card decision resolved"><div class="z-label">Decision · answered</div><div class="q">' + esc(d.q) + '</div><div class="z-sm">' + Badge({ label: d.answer, tone: 'success' }) + ' <span class="z-ter">by you · ' + esc(d.when || 'now') + '</span></div></div>';
     if (d.kind === 'draft') return '<div class="z-card decision"><div style="display:flex;align-items:center;gap:6px">' + StatusIcon({ status: 'Approval', tip: false }) + '<span class="z-label" style="color:var(--status-approval)">Draft is ready for you</span><span style="flex:1"></span><span class="z-ter z-sm">' + esc(d.age || '') + '</span></div><div class="q">' + esc(d.q) + '</div><div class="z-opts">' + Button({ label: 'Look it over', variant: 'primary', size: 'sm', hint: p.keys ? '1' : null, act: 'op-brief', arg: p.item }) + '</div></div>';
-    return '<div class="z-card decision"><div style="display:flex;align-items:center;gap:6px">' + StatusIcon({ status: 'Needs decision', tip: false }) + '<span class="z-label" style="color:var(--status-input)">Needs your decision</span><span style="flex:1"></span><span class="z-ter z-sm">' + esc(d.age || '') + '</span></div>' +
+    return '<div class="z-card decision"><div style="display:flex;align-items:center;gap:6px">' + StatusIcon({ status: 'Needs decision', tip: false }) + '<span class="z-label" style="color:var(--status-input)">' + (d.kind === 'credential' ? 'Needs a credential' : 'Needs your decision') + '</span><span style="flex:1"></span><span class="z-ter z-sm">' + esc(d.age || '') + '</span></div>' +
       '<div class="q">' + esc(d.q) + '</div>' + (d.context ? '<div class="z-sec z-sm">' + esc(d.context) + '</div>' : '') +
       '<div class="z-opts">' + d.options.map(function (o, i) { return Button({ label: o, variant: i === 0 && p.primary !== false ? 'primary' : '', size: 'sm', hint: p.keys ? String(i + 1) : null, act: 'answer', arg: (p.item || '') + '|' + i }); }).join('') +
-      Button({ label: 'Answer…', variant: 'ghost', size: 'sm', act: 'toast', arg: 'Free-text answer opens here' }) + '</div>' +
+      (d.kind === 'credential' ? '' : Button({ label: 'Answer…', variant: 'ghost', size: 'sm', act: 'toast', arg: 'Free-text answer opens here' })) + '</div>' +
       '<div class="z-sm" style="display:flex;gap:12px">' + (d.evidence ? '<span class="z-link" data-act="toast" data-arg="Opens the evidence">' + icon('link') + ' ' + esc(d.evidence) + '</span>' : '') + '<span class="z-link" data-act="discuss" data-arg="' + esc(p.item || '') + '">Discuss with an agent</span>' + (BRIEFS[p.item] ? '<span class="z-link" data-act="op-brief" data-arg="' + esc(p.item) + '">Read the brief</span>' : '') + '</div></div>';
   }
 
@@ -1239,8 +1239,8 @@ button.zw-navto:hover { background: var(--selected); }
       edges: [['in', 'log'], ['log', 'wait'], ['wait', 'send']],
       obl: [['Requirement 3', 'The log shows exactly the retries that ran. Failed twice.']],
       ev: ['Both runs: 4 retries in the log, 3 requests received.', 'Requirements 1, 2 and 4 passed in both runs.'], also: ['Fix sync retries uses the same log. It is being built now and would get the new order.'] },
-    'WORK-TOKEN': { short: 'Add a secret to staging', why: 'An agent tried first. It found the setting, but only you can see the secret’s value.', rec: 0, because: 'Without it, nothing about webhooks can be checked before release.',
-      opts: [{ what: 'You add WEBHOOK_SECRET to staging, then choose this.', then: 'The check runs at once. About 5 minutes.' }, { what: 'This one check is left for after the release.', then: 'The task moves on now. A problem would show up in production first.' }],
+    'WORK-TOKEN': { short: 'Give it a credential', why: 'An agent tried first. It found the setting, but only you can see the secret’s value. Sent only to staging.example.com; the agent never sees it.',
+      opts: [{ what: 'You type it here. It is stored for this task and never shown again.', then: 'The check runs at once.' }, { what: 'The agent is told, and goes on without it if it can.', then: 'A problem would show up in production first.' }, { what: 'You set it in the task’s environment: look again.', then: 'Waits here while it is still not set.' }],
       cap: 'Staging has no secret, so it refuses every webhook before the code being checked runs.',
       nodes: [['send', 'Test webhook', 'Signed', 'same', 0, 1], ['st', 'Staging', 'No secret set', 'fails', 1, 1], ['code', 'The new code', 'Never reached', 'same', 2, 1]], edges: [['send', 'st'], ['st', 'code', 'refused']],
       obl: [['Requirement 2', 'A signed webhook is accepted on staging.']], ev: ['8 of 8 test webhooks were answered 401.', 'Production has the secret; staging does not.'], also: [] },
@@ -1376,7 +1376,7 @@ button.zw-navto:hover { background: var(--selected); }
           'WORK-CHIPS': [{ who: 'user', text: 'Split the chip parser from the renderer.' }, { who: 'working' }],
           'WORK-WEBHOOK': [{ who: 'user', text: 'Why did verification fail?' }, { who: 'agent', text: 'Obligation 3 failed twice: retries are logged before the backoff, so the trace shows a retry that never ran. I left the decision on the task.' }],
           'WORK-QUERY-PROTOTYPE': [{ who: 'user', text: 'Can the query filter by agent cost over $10?' }, { who: 'agent', text: 'Yes. One thing first:', decisionOf: 'WORK-QUERY-PROTOTYPE', changes: [{ kind: 'recorded', text: 'Added field Agent cost to the query schema' }] }] },
-        shep: opsSeed(), blk: { cur: null, skip: [], done: [], node: {}, text: {}, who: {}, prio: {}, note: false, busy: null, writing: {}, agent: { 'WORK-TOKEN': { why: 'Verification is stopped: staging refuses every webhook. An agent may be able to fix that without you.', now: 'Looking for where the secret is set', log: [[Date.now() - 120000, 'Looking for where the secret is set'], [Date.now() - 180000, 'Found that staging has no secret']], script: ['Found the setting. Checking whether it may fill it in', 'Only you can see the secret. Handing it over', 'Writing the brief'], end: { status: 'Needs decision', decision: { q: 'Can you add the webhook secret to staging?', options: ['I added it', 'Check it after the release'], age: 'now', evidence: '8 refused webhooks' } } } } },
+        shep: opsSeed(), blk: { cur: null, skip: [], done: [], node: {}, text: {}, who: {}, prio: {}, note: false, busy: null, writing: {}, agent: { 'WORK-TOKEN': { why: 'Verification is stopped: staging refuses every webhook. An agent may be able to fix that without you.', now: 'Looking for where the secret is set', log: [[Date.now() - 120000, 'Looking for where the secret is set'], [Date.now() - 180000, 'Found that staging has no secret']], script: ['Found the setting. Checking whether it may fill it in', 'Only you can see the secret. Handing it over', 'Writing the brief'], end: { status: 'Needs decision', decision: { kind: 'credential', q: 'The agent needs WEBHOOK_SECRET', options: ['Enter the value', 'I can’t provide it', 'Retry'], age: 'now', evidence: '8 refused webhooks' } } } } },
         palette: null, menu: null, help: false, toasts: [], usage: {}, lcSel: 'review', saved: false
       };
     }
@@ -1633,7 +1633,7 @@ button.zw-navto:hover { background: var(--selected); }
       return r;
     }
     function blkCur(s) { var r = blkRows(s).filter(function (x) { return x.id; }); if (!r.some(function (x) { return x.id === S.blk.cur; })) { var f = r.filter(function (x) { return x.k === 'open'; })[0] || r[0]; S.blk.cur = f ? f.id : null; } return S.blk.cur; }
-    function blkGo(id) { if (id && id !== S.blk.cur) { S.blk.cur = id; S.blk.note = false; } if (id) select(id, ofKind('blockers')); }
+    function blkGo(id) { if (id && id !== S.blk.cur) { S.blk.cur = id; S.blk.note = false; if (S.blk.secret) { delete S.blk.text[S.blk.secret]; S.blk.secret = null; } } if (id) select(id, ofKind('blockers')); }
     function blkNextId(s, from) { var l = blkRows(s).filter(function (x) { return x.k === 'open'; }).map(function (x) { return x.id; }), i = l.indexOf(from); return l[i + 1] || l.filter(function (x) { return x !== from; })[0] || null; }
     function renderBlockers(s) {
       var F = S.surface === 'view' && S.focus === s.id, B = S.blk, cur = blkCur(s), rows = blkRows(s), src = opsSource(s, 'blockers'), left = openIds(s).length;
@@ -1673,10 +1673,16 @@ button.zw-navto:hover { background: var(--selected); }
     }
     function markBadge(m) { return Badge({ label: { changed: 'Changed', affected: 'Affected', same: 'Not changed', fails: 'Fails here' }[m], tone: m === 'changed' ? 'accent' : m === 'affected' ? 'warning' : m === 'fails' ? 'danger' : '' }); }
     function blkInput(id, ph, btn) { return '<div class="zb-in"><input id="zw-blk-in" data-item="' + id + '" placeholder="' + ph + '" value="' + esc(S.blk.text[id] || '') + '">' + Button({ label: btn, size: 'sm', act: 'op-text', arg: id }) + '</div>'; }
+    function blkOption(id, k, s) {
+      var d = byId(id).decision; if (d.kind !== 'credential' || k === 1) { blkAnswer(id, d.options[k], s); return; }
+      if (k === 0) { S.blk.secret = id; focusBlk = true; } else toast('WEBHOOK_SECRET is still not set. Enter its value, or set it in the task’s environment, then Retry');
+    }
+    /* a credential's value is never put back in the page, so redrawing cannot show it */
+    function secretInput(id) { return '<div class="zb-in"><input id="zw-blk-in" type="password" autocomplete="off" data-item="' + id + '" placeholder="Value (never shown again)">' + Button({ label: 'Save', size: 'sm', act: 'op-text', arg: id }) + '</div>'; }
     function askCard(it, b, F) {
-      var d = it.decision;
+      var d = it.decision, asks = d.kind === 'credential';
       return '<div class="z-card decision zb-ask"><div class="q">' + esc(d.q) + '</div>' + d.options.map(function (o, i) { var x = (b.opts || [])[i]; return '<button class="zb-opt" data-act="op-answer" data-arg="' + it.id + '|' + i + '"><span class="z-kbd">' + (i + 1) + '</span><span class="b"><span class="l">' + esc(o) + (b.rec === i ? ' ' + Badge({ label: 'Recommended', tone: 'info' }) : '') + '</span>' + (x ? '<span>' + esc(x.what) + '</span><span class="z-ter">' + esc(x.then) + '</span>' : '') + (b.rec === i ? '<span class="z-ter">Why: ' + esc(b.because) + '</span>' : '') + '</span></button>'; }).join('') +
-        blkInput(it.id, 'Or answer in your own words', 'Answer') + '</div>';
+        (asks ? (S.blk.secret === it.id ? secretInput(it.id) : '') : blkInput(it.id, 'Or answer in your own words', 'Answer')) + '</div>';
     }
     function blkFoot(it, F, s) {
       var B = S.blk, id = it.id, draft = isDraft(it), open = openDec(it), more = blkNextId(s, id), side = Button({ label: 'Discuss', variant: 'ghost', size: 'sm', act: 'op-chat', arg: id, title: 'Talk it over with an agent (D)' });
@@ -1723,8 +1729,8 @@ button.zw-navto:hover { background: var(--selected); }
         case 'row': S.shep.cur = arg; if (arg.indexOf('g:') === 0) S.shep.shut[arg.slice(2)] = !S.shep.shut[arg.slice(2)]; else shepInspect(arg); break;
         case 'goto': goPanel(arg); break; case 'hold': shepHold(arg); break; case 'front': shepFront(arg); break;
         case 'bl': blkGo(arg); break; case 'node': S.blk.node[S.blk.cur] = arg; break;
-        case 'answer': blkAnswer(p[0], byId(p[0]).decision.options[+p[1]], s); break;
-        case 'text': var tx = (S.blk.text[arg] || '').trim(); if (!tx) { toast(isDraft(byId(arg)) ? 'Say what should change first' : 'Write an answer first'); break; } blkAnswer(arg, (isDraft(byId(arg)) ? 'Sent back: ' : '') + tx, s); break;
+        case 'answer': blkOption(p[0], +p[1], s); break;
+        case 'text': var tx = (S.blk.text[arg] || '').trim(), sec = S.blk.secret === arg; if (sec) { delete S.blk.text[arg]; if (!tx) { toast('Enter the value first'); break; } S.blk.secret = null; blkAnswer(arg, 'Credential saved', s); break; } if (!tx) { toast(isDraft(byId(arg)) ? 'Say what should change first' : 'Write an answer first'); break; } blkAnswer(arg, (isDraft(byId(arg)) ? 'Sent back: ' : '') + tx, s); break;
         case 'pick': pickPerson(p[0], p[1]); return true;
         case 'ready': blkReady(arg, s); if (S.menu) return true; break; case 'back': S.blk.note = true; focusBlk = true; break;
         case 'next': blkSkip(s); break; case 'chat': chatAbout(arg); break; case 'brief': showBrief(arg); break;
@@ -1749,8 +1755,8 @@ button.zw-navto:hover { background: var(--selected); }
         else if (low === 'n') blkSkip(s); else if (low === 'd' && it) { e.preventDefault(); chatAbout(id); render(); return true; }
         else if (open && dr && k === '1') { blkReady(id, s); menu = !!S.menu; } else if (open && dr && k === '2') { S.blk.note = true; focusBlk = true; }
         else if (open && dr && (low === 'r' || low === 'p')) { pickPerson(low === 'r' ? 'who' : 'prio', id); menu = true; }
-        else if (open && !dr && /^[1-9]$/.test(k) && it.decision.options[+k - 1]) blkAnswer(id, it.decision.options[+k - 1], s);
-        else if (open && !dr && k === 'Enter') focusBlk = true; else used = false;
+        else if (open && !dr && /^[1-9]$/.test(k) && it.decision.options[+k - 1]) blkOption(id, +k - 1, s);
+        else if (open && !dr && k === 'Enter') { if (it.decision.kind === 'credential') blkOption(id, 0, s); focusBlk = true; } else used = false;
       }
       if (used) { e.preventDefault(); if (!menu) render(); } return used;
     }
@@ -1760,7 +1766,7 @@ button.zw-navto:hover { background: var(--selected); }
         sec('Shepherd', [['↑ ↓', 'Move'], r && r.label ? ['← →', 'Close or open the group'] : null, task ? ['↵', 'Open in the inspector'] : r ? ['↵', r.label ? 'Close or open the group' : 'Show or hide the details'] : null, g === 'queue' && task ? ['F', 'Do this one next'] : null, task && g !== 'done' && g !== 'you' ? ['L', g === 'hold' ? 'Give it back to the shepherd' : 'Leave it to me'] : null, ['P', S.shep.run === 'on' ? 'Pause' : S.shep.run === 'paused' ? 'Resume' : 'Start']]);
       } else {
         var it = byId(blkCur(s)), o = it && openDec(it), dr = it && isDraft(it);
-        sec('Resolve blockers', [it ? ['↑ ↓', 'Previous or next task'] : null, o && !dr ? ['1–' + it.decision.options.length, 'Answer: ' + it.decision.options.join(' / ')] : null, o && !dr ? ['↵', 'Answer in your own words'] : null, o && dr ? ['1', 'Mark ready and ask for review'] : null, o && dr ? ['2', 'Send it back with a note'] : null, o && dr ? ['R / P', 'Choose the reviewer or priority'] : null, dr ? ['← →', 'Previous or next part of the diagram'] : null, it ? ['Space', 'Scroll the brief (⇧ for up)'] : null, it ? ['N', 'Skip for now'] : null, it ? ['D', 'Discuss with an agent'] : null]);
+        sec('Resolve blockers', [it ? ['↑ ↓', 'Previous or next task'] : null, o && !dr ? ['1–' + it.decision.options.length, 'Answer: ' + it.decision.options.join(' / ')] : null, o && !dr ? ['↵', it.decision.kind === 'credential' ? 'Enter the value' : 'Answer in your own words'] : null, o && dr ? ['1', 'Mark ready and ask for review'] : null, o && dr ? ['2', 'Send it back with a note'] : null, o && dr ? ['R / P', 'Choose the reviewer or priority'] : null, dr ? ['← →', 'Previous or next part of the diagram'] : null, it ? ['Space', 'Scroll the brief (⇧ for up)'] : null, it ? ['N', 'Skip for now'] : null, it ? ['D', 'Discuss with an agent'] : null]);
       }
     }
     /* the mock agents: one small step every few seconds */
@@ -2986,6 +2992,7 @@ button.zw-navto:hover { background: var(--selected); }
     function chatAbout(id) { goKind('conversation'); S.chatTarget = id; var cp = slotOf(S.focus).panel; if (cp.follow && cp.follow.item && cp.follow.item !== id) { cp.follow = { item: id }; hint = 'Pinned Conversation to ' + titleOf(byId(id)); } setTimeout(function () { var t = slotEl(S.focus) && slotEl(S.focus).querySelector('#zw-chat-in'); if (t) t.focus(); }, 0); }
     function answer(id, k) {
       var it = byId(id); if (!it || !it.decision || it.decision.answer) return;
+      if (it.decision.kind === 'credential' && k !== 1) { showBrief(id); blkOption(id, k, slotOf(S.focus)); return; }
       it.decision.answer = it.decision.options[k]; it.decision.when = 'now';
       if (it.status === 'Needs decision' || it.status === 'Approval' || it.status === 'Failed') it.status = 'Working';
       toast('Answered · ' + it.decision.answer + ' · shown in the inspector and the conversation');
@@ -3228,7 +3235,7 @@ button.zw-navto:hover { background: var(--selected); }
         else if (k === 'Escape') { el.focus(); }
         return;
       }
-      if (id === 'zw-blk-in') { if (k === 'Enter') { e.preventDefault(); opsAct('text', e.target.getAttribute('data-item')); el.focus(); render(); } else if (k === 'Escape') { e.preventDefault(); S.blk.note = false; el.focus(); render(); } return; }
+      if (id === 'zw-blk-in') { if (k === 'Enter') { e.preventDefault(); opsAct('text', e.target.getAttribute('data-item')); el.focus(); render(); } else if (k === 'Escape') { e.preventDefault(); S.blk.note = false; if (S.blk.secret) { delete S.blk.text[S.blk.secret]; S.blk.secret = null; } el.focus(); render(); } return; }
       if (id === 'zw-chip-in') {
         var sug = suggestions();
         if (k === 'ArrowDown' || k === 'ArrowUp') { e.preventDefault(); S.sugI = Math.max(0, Math.min(sug.length - 1, S.sugI + (k === 'ArrowDown' ? 1 : -1))); render(); }
