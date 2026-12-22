@@ -754,15 +754,12 @@ fn view(me: Rc<Editor>) -> View {
     let keys = me.clone();
     let (busy, error) = (me.busy.clone(), me.error.clone());
     let (submit, cancel, shown) = (me.clone(), me.open.clone(), me.clone());
-    modal("Edit the outline", me.open.clone())
+    crate::dialog("Edit the outline", me.open.clone())
         .id("outline-edit")
         .w(520.)
         .p(16.)
         .gap(10.)
         .rounded(theme::RADIUS_LG)
-        .border(1.)
-        .border_color(tok::BORDER_STRONG)
-        .bg(tok::MENU_BG)
         .text_color(tok::TEXT_PRIMARY)
         .font_family("Geist")
         .dismiss_on_backdrop(false)
