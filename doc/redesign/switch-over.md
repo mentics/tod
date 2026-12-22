@@ -39,7 +39,7 @@ Each is a session of its own, in its own worktree, merged to main when done. The
 | Task setup | Capabilities, Files location, branch, checks, and lifecycle state; commit or discard a location's uncommitted work |
 | Suggestions and opening work | Accept and dismiss suggestions; open a task's terminal and code editor |
 | Log window | Errors, warnings, and logs of the app and the daemon |
-| Cloud VMs | List and delete the workspace's sandboxes |
+| Cloud VMs | List and delete the workspace's sandboxes. **Built** ([Settings, Cloud VMs](settings.md#cloud-vms)) |
 | Visual designer | The browser design flow, in a crate of its own |
 
 Rules for all of them:
