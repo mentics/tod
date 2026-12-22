@@ -179,6 +179,24 @@ impl DaemonWriter {
         Ok(())
     }
 
+    /// Send a message to a chat; see [`Command::ChatSend`].
+    pub fn chat_send(&self, send: tod_store::chats::Send) -> Result<()> {
+        self.call(Command::ChatSend { send })?;
+        Ok(())
+    }
+
+    /// Stop the reply a chat has in flight.
+    pub fn chat_cancel(&self, conversation: Uuid) -> Result<()> {
+        self.call(Command::ChatCancel { conversation })?;
+        Ok(())
+    }
+
+    /// Answer a permission request a chat's agent waits on.
+    pub fn chat_respond(&self, conversation: Uuid, run: tod_agent::RunId, option: String) -> Result<()> {
+        self.call(Command::ChatRespond { conversation, run, option })?;
+        Ok(())
+    }
+
     /// Every node's runner state, as the daemon's JSON.
     pub fn runner_snapshot(&self) -> Result<serde_json::Value> {
         let response = self.call(Command::RunnerSnapshot)?;
@@ -193,6 +211,8 @@ struct Hub {
     /// daemon sends every node's state once when the feed connects, which may
     /// be before anything listens.
     latest: std::collections::HashMap<String, Event>,
+    /// The latest event per chat, replayed the same way.
+    chats: std::collections::HashMap<Uuid, tod_store::chats::Live>,
 }
 
 fn hub() -> &'static Mutex<Hub> {
@@ -208,8 +228,32 @@ pub fn events() -> std::sync::mpsc::Receiver<Event> {
     for event in hub.latest.values() {
         let _ = tx.send(event.clone());
     }
+    for live in hub.chats.values() {
+        let _ = tx.send(Event::Chat { live: live.clone() });
+    }
     hub.subscribers.push(tx);
     rx
+}
+
+/// The daemon that ran them is gone, and their agents with it: no chat is
+/// replying until a daemon says so again.
+fn chats_ended() {
+    let mut hub = hub().lock().expect("event hub");
+    let ended: Vec<Event> = hub
+        .chats
+        .values_mut()
+        .filter(|live| live.running)
+        .map(|live| {
+            live.running = false;
+            live.activity = None;
+            live.parts.clear();
+            live.permission = None;
+            Event::Chat { live: live.clone() }
+        })
+        .collect();
+    for event in ended {
+        hub.subscribers.retain(|tx| tx.send(event.clone()).is_ok());
+    }
 }
 
 fn broadcast(event: &Event) {
@@ -218,6 +262,9 @@ fn broadcast(event: &Event) {
         if let Some(node) = state.get("node").and_then(|n| n.as_str()) {
             hub.latest.insert(node.to_string(), event.clone());
         }
+    }
+    if let Event::Chat { live } = event {
+        hub.chats.insert(live.conversation, live.clone());
     }
     hub.subscribers.retain(|tx| tx.send(event.clone()).is_ok());
 }
@@ -332,9 +379,10 @@ pub fn follow_changes_with(
                                     let Some(notify) = notify.upgrade() else { return };
                                     notify.notify_waiters();
                                 }
-                                runner @ Event::Runner { .. } => broadcast(&runner),
+                                event @ (Event::Runner { .. } | Event::Chat { .. }) => broadcast(&event),
                             }
                         }
+                        chats_ended();
                     }
                     Err(err) => {
                         note_down(&root, &err);

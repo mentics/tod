@@ -3,6 +3,7 @@
 //! in `tod-agentd-client`.
 
 pub mod actor_journey;
+mod chats;
 pub mod lifetime;
 pub mod pinned_cli;
 pub mod runners;

@@ -1,0 +1,280 @@
+use super::host::ChatHost;
+use super::*;
+use crate::interview::test_support::{Fixture, fixture};
+use crate::media::MediaPaths;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tod_agent::{AgentProvider, AgentRunHandle, AgentRunState, PermissionOption, PermissionRequest, RunId, SessionTurn};
+use tod_store::chats::{Op, Send};
+use tod_store::interview::{ACTOR_USER, InterviewCommand};
+
+/// Every session turn sent, and the state the test gives each run.
+#[derive(Default)]
+struct Script {
+    turns: Vec<(RunId, SessionTurn)>,
+    states: HashMap<RunId, AgentRunState>,
+    answered: Vec<(RunId, String)>,
+}
+
+/// An agent whose turns run until the test ends them.
+#[derive(Clone, Default)]
+struct Held(Arc<Mutex<Script>>);
+
+impl Held {
+    fn set(&self, run: RunId, state: AgentRunState) {
+        self.0.lock().unwrap().states.insert(run, state);
+    }
+
+    /// The run of the turn whose message ends with `text`.
+    fn run_of(&self, text: &str) -> RunId {
+        self.turn(text).0
+    }
+
+    fn turn(&self, text: &str) -> (RunId, SessionTurn) {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            let found = self.0.lock().unwrap().turns.iter().find(|(_, t)| t.prompt_blocks().concat().contains(text)).cloned();
+            if let Some(found) = found {
+                return found;
+            }
+            assert!(Instant::now() < until, "`{text}` never reached the agent");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl AgentProvider for Held {
+    fn start_fleet_agent(
+        &mut self,
+        _: &str,
+        _: PathBuf,
+        _: String,
+        _: AgentLaunchOptions,
+        _: String,
+        _: tod_agent::AgentEnvironment,
+    ) -> anyhow::Result<AgentRunHandle> {
+        anyhow::bail!("not used")
+    }
+    fn send_session_turn(&mut self, turn: SessionTurn) -> anyhow::Result<AgentRunHandle> {
+        let id = RunId::new();
+        let mut script = self.0.lock().unwrap();
+        script.states.insert(id, AgentRunState::InFlight(Some("Thinking".into())));
+        script.turns.push((id, turn));
+        Ok(AgentRunHandle { id })
+    }
+    fn session_id(&self, key: &str) -> Option<String> {
+        Some(format!("agent-{key}"))
+    }
+    fn session_catalog(&self, _: &str) -> Option<tod_agent::AcpSessionCatalog> {
+        Some(tod_agent::AcpSessionCatalog { models: vec!["brand-new".into()], efforts: vec![], accepts_images: false, can_resume: true })
+    }
+    fn fleet_run_session_id(&self, _: RunId) -> Option<String> {
+        None
+    }
+    fn session_context_chars(&self, _: &str) -> Option<u64> {
+        None
+    }
+    fn close_session(&mut self, _: &str) {}
+    fn poll_run(&mut self, id: RunId) -> Option<AgentRunState> {
+        self.0.lock().unwrap().states.get(&id).cloned()
+    }
+    fn respond_to_permission(&mut self, id: RunId, option: &str) -> anyhow::Result<()> {
+        let mut script = self.0.lock().unwrap();
+        script.answered.push((id, option.into()));
+        script.states.insert(id, AgentRunState::Success(Some("allowed".into())));
+        Ok(())
+    }
+    fn cancel_run(&mut self, _: RunId) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+fn host(fx: &Fixture) -> (ChatHost, Held) {
+    let agent = Held::default();
+    let shared: tod_agent::SharedAgent = Arc::new(Mutex::new(Box::new(agent.clone())));
+    let root = fx.root.clone();
+    let host = ChatHost::new(fx.fleet.clone(), shared, move || {
+        Ok(ConversationConfig {
+            data_root: root.clone(),
+            media: MediaPaths::from_media_root(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tod/media")).unwrap(),
+            launch: AgentLaunchOptions::for_platform(AgentPlatform::Claude),
+            settings_path: None,
+            context: Default::default(),
+        })
+    });
+    (host, agent)
+}
+
+fn message(fx: &Fixture, conversation: Uuid, text: &str) -> Send {
+    Send { conversation, focus: Focus::Node(fx.node), text: text.into(), launch: None, request: None }
+}
+
+fn wait(what: &str, mut done: impl FnMut() -> bool) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < until, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn view(fx: &Fixture, host: &ChatHost, id: Uuid) -> Chat {
+    let live = host.snapshot();
+    fx.fleet.read(|conn| load(conn, id, &live)).unwrap().unwrap()
+}
+
+fn list(fx: &Fixture, host: &ChatHost) -> Vec<(Uuid, Option<Mark>)> {
+    let live = host.snapshot();
+    let entries = fx.fleet.read(|conn| entries(conn, fx.node, None, &live)).unwrap();
+    entries.into_iter().map(|entry| (entry.id, entry.mark)).collect()
+}
+
+#[test]
+fn ten_conversations_on_one_item_reply_at_the_same_time() {
+    let fx = fixture();
+    let (host, agent) = host(&fx);
+    let ids: Vec<Uuid> = (0..10).map(|_| Uuid::new_v4()).collect();
+    for (n, id) in ids.iter().enumerate() {
+        host.send(message(&fx, *id, &format!("question number {n}."))).unwrap();
+    }
+    let runs: Vec<RunId> = (0..10).map(|n| agent.run_of(&format!("question number {n}."))).collect();
+    assert_eq!(host.snapshot().iter().filter(|chat| chat.running).count(), 10);
+    assert!(list(&fx, &host).iter().all(|(_, mark)| *mark == Some(Mark::Working)));
+
+    // The last one finishes first; the others go on.
+    agent.set(runs[9], AgentRunState::Success(Some("answer nine".into())));
+    wait("the last to finish", || !view(&fx, &host, ids[9]).live.unwrap().running);
+    assert_eq!(view(&fx, &host, ids[9]).turns.last().unwrap().body, "answer nine");
+    assert_eq!(host.snapshot().iter().filter(|chat| chat.running).count(), 9);
+
+    for run in &runs[..9] {
+        agent.set(*run, AgentRunState::Success(Some("done".into())));
+    }
+    assert!(host.wait_idle(Duration::from_secs(20)));
+    assert_eq!(list(&fx, &host).len(), 10);
+}
+
+#[test]
+fn a_finished_reply_is_unread_until_it_is_seen() {
+    let fx = fixture();
+    let (host, agent) = host(&fx);
+    let id = Uuid::new_v4();
+    host.send(message(&fx, id, "hello there")).unwrap();
+    agent.set(agent.run_of("hello there"), AgentRunState::Success(Some("hi".into())));
+    assert!(host.wait_idle(Duration::from_secs(20)));
+    assert_eq!(list(&fx, &host), vec![(id, Some(Mark::Unread))]);
+    let marks = fx.fleet.read(|conn| item_marks(conn, &host.snapshot())).unwrap();
+    assert_eq!(marks.get(&fx.node), Some(&Mark::Unread));
+
+    let seq = view(&fx, &host, id).last_seq();
+    fx.fleet.interview(ACTOR_USER, InterviewCommand::Chats(Op::Seen { conversation: id, seq })).unwrap();
+    assert_eq!(list(&fx, &host), vec![(id, None)]);
+}
+
+#[test]
+fn a_permission_outranks_the_other_marks_and_is_answered() {
+    let fx = fixture();
+    let (host, agent) = host(&fx);
+    let (asking, working) = (Uuid::new_v4(), Uuid::new_v4());
+    host.send(message(&fx, asking, "run the tests")).unwrap();
+    host.send(message(&fx, working, "something else")).unwrap();
+    let run = agent.run_of("run the tests");
+    let other = agent.run_of("something else");
+    agent.set(run, AgentRunState::NeedsPermission(PermissionRequest {
+        run,
+        title: "cargo test".into(),
+        options: vec![PermissionOption { id: "yes".into(), label: "Allow".into() }],
+    }));
+    wait("the permission", || list(&fx, &host).contains(&(asking, Some(Mark::Permission))));
+    let marks = fx.fleet.read(|conn| item_marks(conn, &host.snapshot())).unwrap();
+    assert_eq!(marks.get(&fx.node), Some(&Mark::Permission));
+
+    assert!(host.respond(asking, RunId::new(), "yes").is_err(), "an answer to another run is refused");
+    host.respond(asking, run, "yes").unwrap();
+    wait("the reply", || !view(&fx, &host, asking).live.unwrap().running);
+    assert_eq!(agent.0.lock().unwrap().answered, vec![(run, "yes".to_string())]);
+    agent.set(other, AgentRunState::Success(None));
+    assert!(host.wait_idle(Duration::from_secs(20)));
+}
+
+#[test]
+fn a_message_runs_on_the_agent_picked_for_it_and_starts_no_other() {
+    let fx = fixture();
+    let (host, agent) = host(&fx);
+    let id = Uuid::new_v4();
+    let picked = AgentLaunchOptions { platform: AgentPlatform::Cursor, model: "grok-4.7".into(), effort: String::new() };
+    host.send(Send { launch: Some(picked.clone()), ..message(&fx, id, "with grok") }).unwrap();
+    let (run, turn) = agent.turn("with grok");
+    assert_eq!((turn.options.platform, turn.options.model.as_str()), (AgentPlatform::Cursor, "grok-4.7"));
+    agent.set(run, AgentRunState::Success(Some("ok".into())));
+    assert!(host.wait_idle(Duration::from_secs(20)));
+    assert_eq!(agent.0.lock().unwrap().turns.len(), 1);
+    assert_eq!(view(&fx, &host, id).chosen, Some(picked));
+    // What the provider offered is in the next chat's list, with no effort.
+    let cursor = fx.fleet.read(|conn| providers(conn, Some(&[AgentPlatform::Cursor]))).unwrap().remove(0);
+    assert!(cursor.models.contains(&"brand-new".to_string()) && cursor.efforts.is_empty(), "{cursor:?}");
+}
+
+#[test]
+fn stopping_one_reply_leaves_the_others_and_says_so() {
+    let fx = fixture();
+    let (host, agent) = host(&fx);
+    let (stopped, kept) = (Uuid::new_v4(), Uuid::new_v4());
+    host.send(message(&fx, stopped, "stop me")).unwrap();
+    host.send(message(&fx, kept, "keep me")).unwrap();
+    agent.run_of("stop me");
+    let run = agent.run_of("keep me");
+    assert!(host.send(message(&fx, stopped, "again")).is_err(), "one reply at a time in one conversation");
+    host.cancel(stopped).unwrap();
+    wait("the stop", || !view(&fx, &host, stopped).live.unwrap().running);
+    let last = view(&fx, &host, stopped).turns.last().cloned().unwrap();
+    assert_eq!((last.role, last.body.as_str()), (TurnRole::Error, "Stopped"));
+    assert!(view(&fx, &host, kept).live.unwrap().running);
+    agent.set(run, AgentRunState::Success(None));
+    assert!(host.wait_idle(Duration::from_secs(20)));
+}
+
+#[test]
+fn draining_stops_what_is_left_and_takes_no_more() {
+    let fx = fixture();
+    let (host, agent) = host(&fx);
+    let id = Uuid::new_v4();
+    host.send(message(&fx, id, "long work")).unwrap();
+    agent.run_of("long work");
+    host.drain(Duration::from_millis(50));
+    assert!(!host.has_running());
+    assert!(view(&fx, &host, id).turns.last().unwrap().body.starts_with("Interrupted"));
+    assert!(host.send(message(&fx, Uuid::new_v4(), "more")).is_err());
+}
+
+#[test]
+fn a_chat_kept_in_a_file_becomes_a_conversation_and_the_file_moves() {
+    let fx = fixture();
+    let hex = |key: &str| key.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+    let id = Uuid::new_v4();
+    let dir = fx.root.join("zgx-chats").join(hex(&fx.node.to_string()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("{id}.json"));
+    std::fs::write(&file, serde_json::json!({
+        "id": id, "harness": "Claude", "updated": 1_797_894_995_330i64,
+        "messages": [
+            {"user": true, "text": "why?", "started": 1797894973.3, "blocks": [], "switch": null},
+            {"user": false, "text": "because", "started": 1797894990.9, "blocks": [], "switch": null},
+        ],
+    }).to_string()).unwrap();
+    // One about an item that is gone stays.
+    let gone = fx.root.join("zgx-chats").join(hex(&Uuid::new_v4().to_string()));
+    std::fs::create_dir_all(&gone).unwrap();
+    let left = gone.join(format!("{}.json", Uuid::new_v4()));
+    std::fs::copy(&file, &left).unwrap();
+
+    let (done, problems) = import::run(&fx.fleet);
+    assert_eq!((done, problems.len()), (1, 1), "{problems:?}");
+    assert!(!file.exists() && left.exists());
+    assert!(fx.root.join("zgx-chats-imported").join(hex(&fx.node.to_string())).join(format!("{id}.json")).exists());
+    let chat = fx.fleet.read(|conn| load(conn, id, &[])).unwrap().unwrap();
+    assert_eq!(chat.title, "why?");
+    assert_eq!(chat.turns.iter().map(|t| t.body.as_str()).collect::<Vec<_>>(), ["why?", "because"]);
+    // Imported chats were read already.
+    assert!(fx.fleet.read(|conn| conversation_marks(conn, &[])).unwrap().is_empty());
+}

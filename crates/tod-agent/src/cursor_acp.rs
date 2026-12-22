@@ -2155,6 +2155,11 @@ fn set_config_option(
     Ok(response.get("configOptions").cloned())
 }
 
+/// A Cursor model id without the settings Cursor writes after it in brackets.
+pub fn cursor_model_name(id: &str) -> &str {
+    id.split('[').next().unwrap_or(id)
+}
+
 /// The model a launch on `host` runs: a tier (`tier:sonnet`) becomes the
 /// newest model of that tier in the catalog the agent returned from
 /// `session/new`; anything else must be an explicit model id. Never `auto`:
@@ -2167,7 +2172,22 @@ fn resolve_launch_model(host: AcpHost, model: &str, catalog: &AcpSessionCatalog)
         host.label()
     );
     let Some(tier) = crate::agent_launch::ModelTier::from_token(model) else {
-        return Ok(model.to_string());
+        // Cursor lists each model with its settings in brackets
+        // (`grok-4.7[context=256k,reasoning_effort=high,fast=true]`) and takes
+        // only that whole id, so a plain name is looked up in its list. One it
+        // does not list is an error: Cursor would go on with whatever model
+        // the user last picked in it.
+        if host != AcpHost::Cursor || catalog.models.is_empty() || catalog.models.iter().any(|id| id == model) {
+            return Ok(model.to_string());
+        }
+        return match catalog.models.iter().find(|id| cursor_model_name(id) == cursor_model_name(model)) {
+            Some(found) => Ok(found.clone()),
+            None => anyhow::bail!(
+                "{} does not offer model `{model}` for this session (it offers: {})",
+                host.label(),
+                catalog.models.iter().map(|id| cursor_model_name(id)).collect::<Vec<_>>().join(", ")
+            ),
+        };
     };
     match tier.newest_in(&catalog.models) {
         Some(found) => Ok(found.to_string()),
@@ -3013,6 +3033,19 @@ while True:
         let log = std::fs::read_to_string(dir.join("requests.jsonl")).unwrap();
         assert!(log.contains("\"value\": \"fake-5.1-terra\""), "{log}");
         assert!(!log.contains("\"value\": \"fake-5-terra\""), "{log}");
+    }
+
+    #[test]
+    fn a_cursor_model_is_found_by_its_plain_name() {
+        let catalog = AcpSessionCatalog {
+            models: vec!["grok-4.7[context=256k,reasoning_effort=high,fast=true]".into(), "composer-2.5[fast=true]".into()],
+            ..Default::default()
+        };
+        let resolve = |model: &str| resolve_launch_model(AcpHost::Cursor, model, &catalog);
+        assert_eq!(resolve("grok-4.7").unwrap(), "grok-4.7[context=256k,reasoning_effort=high,fast=true]");
+        assert_eq!(resolve("composer-2.5[fast=true]").unwrap(), "composer-2.5[fast=true]");
+        let error = resolve("grok-9").unwrap_err().to_string();
+        assert!(error.contains("does not offer model `grok-9`") && error.contains("grok-4.7, composer-2.5"), "{error}");
     }
 
     #[test]

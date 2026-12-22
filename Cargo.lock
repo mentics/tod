@@ -7577,6 +7577,7 @@ dependencies = [
  "fs2",
  "serde",
  "serde_json",
+ "tod-agent",
  "tod-store",
  "tod-test-util",
  "tokio",

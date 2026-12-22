@@ -39,6 +39,8 @@ struct Shared {
     info: Info,
     store: Arc<FleetStore>,
     runners: Runners,
+    /// The chats people hold (`crate::chats`).
+    chats: tod_core::chat::host::ChatHost,
     quit: AtomicBool,
     /// Bumped on every change the store announces.
     seq: AtomicU64,
@@ -110,7 +112,9 @@ pub fn run(data_root: &Path) -> Result<bool> {
         let settings = tod_core::interview::TodSettings::load(&paths).unwrap_or_default();
         AgentBackend::from_platform(settings.platform_for(tod_store::AgentRole::Default))
     };
-    let runners = Runners::new(store.clone(), backend.create(tod_agent::agent_traffic::shared_log()));
+    let agent = backend.create(tod_agent::agent_traffic::shared_log());
+    let chats = crate::chats::start(&store, &agent, data_root);
+    let runners = Runners::new(store.clone(), agent);
 
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let (stamp, built_at) = identity();
@@ -134,6 +138,7 @@ pub fn run(data_root: &Path) -> Result<bool> {
         info,
         store,
         runners,
+        chats,
         quit: AtomicBool::new(false),
         seq: AtomicU64::new(0),
         answered: Mutex::new(VecDeque::new()),
@@ -184,7 +189,11 @@ pub fn run(data_root: &Path) -> Result<bool> {
     }
 
     // Runs stop at their next boundary first (they write as they end).
-    shared.runners.drain();
+    // The chats' replies get the same time to end, at the same time.
+    std::thread::scope(|scope| {
+        scope.spawn(|| shared.chats.drain(crate::runners::DRAIN_PATIENCE));
+        shared.runners.drain();
+    });
     // Drain: commit what is queued before the info file goes, so the next
     // daemon starts from everything this one accepted.
     if let Err(err) = shared.store.flush_on_quit() {
@@ -362,10 +371,10 @@ fn watch_lifetime(shared: Arc<Shared>, root: std::path::PathBuf, port: u16) {
         }
         let root_exists = root.exists();
         let has_work = root_exists
-            && shared.runners.has_active_or_scheduled_work().unwrap_or_else(|err| {
+            && (shared.chats.has_running() || shared.runners.has_active_or_scheduled_work().unwrap_or_else(|err| {
                 tracing::warn!("tod-agentd: cannot check scheduled work before idle exit: {err:#}");
                 true
-            });
+            }));
         // A connection that is open now is a client now.
         let last = if shared.clients.load(Ordering::SeqCst) > 0 {
             Instant::now()
@@ -424,7 +433,7 @@ fn serve(stream: TcpStream, shared: &Shared) {
     }
 }
 
-fn send<T: serde::Serialize>(writer: &mut TcpStream, value: &T) -> std::io::Result<()> {
+pub(crate) fn send<T: serde::Serialize>(writer: &mut TcpStream, value: &T) -> std::io::Result<()> {
     let mut text = serde_json::to_string(value).unwrap_or_else(|_| "{\"ok\":false}".into());
     text.push('\n');
     writer.write_all(text.as_bytes())?;
@@ -536,6 +545,11 @@ fn execute(shared: &Shared, command: Command) -> Response {
             let states: Vec<RunnerState> = shared.runners.snapshot();
             Response::value(serde_json::to_value(states).unwrap_or_default())
         }
+        Command::ChatSend { send } => crate::chats::answer(shared.chats.send(send)),
+        Command::ChatCancel { conversation } => crate::chats::answer(shared.chats.cancel(conversation)),
+        Command::ChatRespond { conversation, run, option } => {
+            crate::chats::answer(shared.chats.respond(conversation, run, &option))
+        }
     }
 }
 
@@ -556,6 +570,7 @@ fn feed(writer: &mut TcpStream, shared: &Shared) {
             }
         });
     }
+    crate::chats::feed(shared.chats.subscribe(), out.clone());
     let mut changes = shared.store.subscribe_changes();
     // A client that subscribes has missed what came before: tell it now.
     let mut seq = shared.seq.fetch_add(1, Ordering::SeqCst) + 1;
