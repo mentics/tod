@@ -17,7 +17,7 @@ They are panels of their own. No view holding them is shipped: a user who wants 
 | Only the user can do the next step | Resolve blockers |
 | An agent is working, or someone else's turn (a reviewer, a merge, a release) | Neither |
 
-**Stalled** is a task status, so any collection can filter on it. It is worked out from who is next and whether anything is working now, never set by hand.
+**Stalled** is a task status, so any collection can filter on it. It is worked out from who is next and whether anything is working now, never set by hand. The Shepherd never treats a task whose run is in progress as stalled.
 
 `tod_core::supervision` works it out from "who is next" ([next-actor.md](../lifecycle/next-actor.md)), case by case:
 

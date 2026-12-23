@@ -32,6 +32,8 @@ pub trait Machine {
     fn docker(&self) -> Result<()>;
     fn running(&self, container: &str) -> Result<bool>;
     fn start(&self, container: &str) -> Result<()>;
+    /// Whether a command runs in `container` now.
+    fn answers(&self, container: &str) -> Result<()>;
     /// Whether tod would find `program` here, or in `container`.
     fn finds(&self, program: &str, container: Option<&str>) -> Result<bool>;
 }
@@ -49,6 +51,10 @@ impl Machine for Here<'_> {
 
     fn start(&self, container: &str) -> Result<()> {
         devcontainer::start(container)
+    }
+
+    fn answers(&self, container: &str) -> Result<()> {
+        devcontainer::answers(container)
     }
 
     fn finds(&self, program: &str, container: Option<&str>) -> Result<bool> {
@@ -103,7 +109,15 @@ fn look(fleet: &FleetStore, machine: &dyn Machine, due: &EnvironmentDue, now: i6
         bail!("it looked fine and failed again several times in the last hour");
     }
     match Down::of_signature(&due.incident.signature).context("the incident names nothing tod can look at")? {
-        Down::Docker => machine.docker(),
+        Down::Docker | Down::NoAnswer(None) => machine.docker(),
+        // One stopped meanwhile answers with an error that is not silence: the
+        // task then runs into that, and it is held on its own incident.
+        Down::NoAnswer(Some(name)) => {
+            if !machine.running(&name)? {
+                return Ok(());
+            }
+            machine.answers(&name)
+        }
         Down::Container(name) => {
             if machine.running(&name)? {
                 return Ok(());

@@ -12,6 +12,8 @@ struct Fake {
     running: Cell<bool>,
     /// A start works.
     startable: bool,
+    /// Frozen: it runs and answers nothing.
+    frozen: Cell<bool>,
     started: RefCell<Vec<String>>,
 }
 
@@ -25,6 +27,12 @@ impl Machine for Fake {
     fn start(&self, container: &str) -> Result<()> {
         self.started.borrow_mut().push(container.into());
         self.running.set(self.startable);
+        Ok(())
+    }
+    fn answers(&self, container: &str) -> Result<()> {
+        if self.frozen.get() {
+            bail!("Dev container `{container}` is not answering");
+        }
         Ok(())
     }
     fn finds(&self, _: &str, _: Option<&str>) -> Result<bool> {
@@ -94,6 +102,34 @@ fn a_container_that_will_not_start_becomes_one_request_and_the_answer_is_checked
     machine.running.set(true);
     recover_on(&fx.fleet, &machine, crate::incident::now_ms()).unwrap();
     assert!(!tick(&fx.fleet).unwrap().resumed.is_empty());
+}
+
+/// Seen live: the Mac slept and OrbStack froze its containers for over an
+/// hour. The task waits for it, nothing is started, nobody is asked, and it
+/// goes on when the container answers.
+#[test]
+fn a_frozen_container_is_waited_for_and_the_user_is_asked_only_after_hours() {
+    set_enabled(true);
+    let fx = fixture();
+    let error = "find the files: Dev container `dev-1` is not answering (`git` in /w was stopped)";
+    assert!(park(&fx.fleet, fx.node, "running the task", error).unwrap().is_some());
+    let machine = Fake::default();
+    machine.running.set(true);
+    machine.frozen.set(true);
+    let now = crate::incident::now_ms();
+    for minute in 0..119 {
+        recover_on(&fx.fleet, &machine, now + minute * (MINUTE + 1)).unwrap();
+    }
+    tick(&fx.fleet).unwrap();
+    assert!(parked(&fx) && requests(&fx).is_empty() && machine.started.borrow().is_empty());
+    recover_on(&fx.fleet, &machine, now + 119 * (MINUTE + 1)).unwrap();
+    tick(&fx.fleet).unwrap();
+    assert_eq!(requests(&fx)[0].brief.command, "docker restart dev-1");
+
+    machine.frozen.set(false);
+    recover_on(&fx.fleet, &machine, now + 121 * (MINUTE + 1)).unwrap();
+    assert!(fx.fleet.read(tod_store::incidents::list_open).unwrap().is_empty(), "over, so its tasks are let go");
+    assert!(requests(&fx).is_empty(), "the request leaves with its cause");
 }
 
 /// It looks fine each time and fails again: looking proves nothing, so it goes

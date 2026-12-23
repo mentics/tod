@@ -254,7 +254,7 @@ impl LocalRun {
                         _ => outcome,
                     };
                     // End the working lease before publishing the final state.
-                    drop(hook.lease.take());
+                    hook.let_go();
                     if handed_over(&outcome) {
                         // The checkpoint already lets the next daemon
                         // continue. Say so on a handover that finished here.
@@ -278,7 +278,7 @@ impl LocalRun {
                 // Treehouse is down waits for it with the others.
                 let result = result.or_else(|err| match park_on_environment(&fleet, &data_root, node, &format!("{err:#}")) {
                     Ok(Some(parked)) => {
-                        drop(hook.lease.take());
+                        hook.let_go();
                         crate::run_state::record(
                             &fleet,
                             node,
@@ -300,7 +300,7 @@ impl LocalRun {
                 };
                 resume_activity::complete(outcome, result.is_err());
                 let result = result.map_err(|err| {
-                    drop(hook.lease.take());
+                    hook.let_go();
                     let error = format!("{err:#}");
                     tracing::warn!(%node, %error, "autopilot failed");
                     // Saved, so the next launch does not start it again.
@@ -406,6 +406,9 @@ pub(crate) struct Hook<'a, F: FnMut(LocalEvent)> {
     /// it works, let go while it waits on something outside. It is what
     /// `tod_core::next_actor` calls `Working`, and all of it.
     lease: Option<tod_store::activity::ActivityGuard>,
+    /// The lease a quiet re-check takes when it does not end soon
+    /// ([`LateLease`]).
+    late: Option<LateLease>,
     /// Why the lease could not be taken; the run stops with it at its next
     /// boundary, since work that cannot prove it is running must not claim to.
     lease_error: Option<String>,
@@ -452,6 +455,7 @@ impl<'a, F: FnMut(LocalEvent)> Hook<'a, F> {
             node,
             fleet,
             lease: None,
+            late: None,
             lease_error: None,
             state_error: None,
             request,
@@ -498,6 +502,12 @@ impl<F: FnMut(LocalEvent)> Hook<'_, F> {
         Request::from_u8(self.request.load(Ordering::SeqCst))
     }
 
+    /// Let go of every lease the run holds.
+    fn let_go(&mut self) {
+        self.late = None;
+        self.lease = None;
+    }
+
     /// Hold the run's lease if it is not held.
     fn hold(&mut self) {
         if self.lease.is_some() {
@@ -510,8 +520,52 @@ impl<F: FnMut(LocalEvent)> Hook<'_, F> {
             tod_store::activity::KIND_RUN,
             &owner,
         ) {
-            Ok(guard) => self.lease = Some(guard),
+            Ok(guard) => {
+                self.lease = Some(guard);
+                self.late = None;
+            }
             Err(err) => self.lease_error = Some(format!("{err:#}")),
+        }
+    }
+}
+
+/// How long a quiet re-check may go without saying it works.
+const QUIET_FOR: std::time::Duration = std::time::Duration::from_secs(2 * 60);
+
+/// The run lease of a quiet re-check ([`Hook::quiet`]) that takes long:
+/// without it the node read as "nothing is looking at it", and told the user
+/// so, while the run was looking.
+pub(crate) struct LateLease {
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl LateLease {
+    pub(crate) fn start(fleet: Arc<FleetStore>, node: Uuid, after: std::time::Duration) -> Result<Self> {
+        use std::sync::mpsc::RecvTimeoutError::Timeout;
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::Builder::new().name("late-lease".into()).spawn(move || {
+            if stopped.recv_timeout(after) != Err(Timeout) {
+                return;
+            }
+            let owner = crate::next_actor::this_process();
+            match tod_store::activity::ActivityGuard::start(&fleet, node, tod_store::activity::KIND_RUN, &owner) {
+                // Held until the sender is dropped, which is the only way out.
+                Ok(_held) => while stopped.recv().is_ok() {},
+                Err(err) => tracing::error!(%node, "a long re-check could not say it is running: {err:#}"),
+            }
+        })?;
+        Ok(Self { stop: Some(stop), thread: Some(thread) })
+    }
+}
+
+impl Drop for LateLease {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
+        {
+            tracing::error!("a re-check's lease thread panicked");
         }
     }
 }
@@ -714,6 +768,7 @@ impl<F: FnMut(LocalEvent)> Hook<'_, F> {
         let row = fleet.read(|conn| Ok(tod_store::run_state::get(conn, node)?))?;
         if row.is_some_and(|r| r.reason_kind == crate::run_state::kind::WAITING_OUTSIDE) {
             self.quiet = true;
+            self.late = Some(LateLease::start(self.fleet.clone(), node, QUIET_FOR)?);
             return Ok(());
         }
         crate::run_state::record(fleet, node, crate::run_state::working("running on this machine"), WRITER)?;
@@ -822,7 +877,7 @@ impl<F: FnMut(LocalEvent)> StepHook for Hook<'_, F> {
         // Waiting on GitHub or a person is not working: the node says whose
         // turn it is instead (`tod_core::next_actor`).
         if on.is_some() {
-            self.lease = None;
+            self.let_go();
         } else {
             self.hold();
         }

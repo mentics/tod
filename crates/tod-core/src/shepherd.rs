@@ -66,6 +66,9 @@ pub fn build() -> String {
     format!("{commit} {}", build.agentd_stamp)
 }
 
+/// The step of a task whose run is in progress.
+const RUNNING: &str = "Working";
+
 /// What the pass knows beyond each task's standing.
 #[derive(Debug, Default, Clone)]
 pub struct Limits {
@@ -84,6 +87,9 @@ pub struct Limits {
     pub phases: HashMap<Uuid, String>,
     /// Now (ms): a diagnosis owed longer than [`DIAGNOSIS_WAIT_MS`] is given up.
     pub now: i64,
+    /// Tasks whose run is in progress, whatever their standing says: never
+    /// stalled, so never taken, moved or handed over.
+    pub running: std::collections::HashSet<Uuid>,
     /// The tasks its source collection selects; `None` takes every stalled task.
     pub scope: Option<std::collections::HashSet<Uuid>>,
 }
@@ -185,6 +191,7 @@ pub fn decide(held: &[Task], standings: &HashMap<Uuid, NodeStanding>, limits: &L
             _ => None,
         })
         .filter(|(id, _)| held_by.get(id).is_none_or(|t| t.group == FINISHED))
+        .filter(|(id, _)| !limits.running.contains(id))
         .filter(|(id, _)| limits.scope.as_ref().is_none_or(|scope| scope.contains(id)))
         .collect();
     fresh.sort_by_key(|(id, _)| **id);
@@ -257,6 +264,18 @@ pub fn decide(held: &[Task], standings: &HashMap<Uuid, NodeStanding>, limits: &L
             continue;
         };
         let supervision = Supervision::of(standing);
+        if limits.running.contains(&task.node_id) && matches!(supervision, Supervision::Stalled(_)) {
+            if task.group != MOVING || task.step != RUNNING {
+                out.push(Decision::Put {
+                    node: task.node_id,
+                    group: MOVING,
+                    why: None,
+                    step: RUNNING.into(),
+                    attempts: None,
+                });
+            }
+            continue;
+        }
         if let (Some(since), Some(problem)) = (task.trial_at, &task.problem) {
             let moved_on = !task.phase.is_empty()
                 && limits.phases.get(&task.node_id).is_some_and(|phase| *phase != task.phase);
@@ -720,6 +739,9 @@ pub fn pass(ctx: &Ctx, now: i64) -> Result<Report> {
     let held = ctx.fleet.read(|conn| store::tasks(conn))?;
     let mut limits = ctx.fleet.read(|conn| limits(conn, &state, &held, now))?;
     let standings = crate::next_actor::compute(ctx.fleet, ctx.root)?;
+    if let Some(daemon) = ctx.daemon {
+        limits.running = daemon.snapshot()?.into_iter().filter(|run| run.running).map(|run| run.node).collect();
+    }
     limits.scope = ctx.fleet.read(|conn| scope(conn, &standings))?;
     for decision in decide(&held, &standings, &limits) {
         // A run may have come back, or gone on to a wait, since the standings
@@ -840,6 +862,20 @@ mod tests {
             trial_at: None,
             phase: String::new(),
         }
+    }
+
+    /// Seen live: a run held up for an hour flipped between "Stalled" and
+    /// "Working" at every pass.
+    #[test]
+    fn a_task_whose_run_is_in_progress_stays_put_whatever_its_standing_says() {
+        let a = Uuid::new_v4();
+        let standings = HashMap::from([(a, you(YouReason::NotStarted))]);
+        let limits = Limits { running: [a].into_iter().collect(), ..three() };
+        assert_eq!(decide(&[], &standings, &limits), vec![], "not taken");
+        let up = held(a, UP_NEXT, 0, 0);
+        assert!(matches!(&decide(&[up], &standings, &limits)[..], [Decision::Put { group: MOVING, .. }]));
+        let moving = Task { step: RUNNING.into(), ..held(a, MOVING, 1, 0) };
+        assert_eq!(decide(&[moving], &standings, &limits), vec![], "and nothing is written again");
     }
 
     /// Seen live: 160 sessions spent reached the user as "Not started", the
@@ -1130,7 +1166,11 @@ mod store_tests {
             let report = pass(&ctx, 3).unwrap();
             assert!(report.failed.is_empty() && report.handed.is_empty() && report.moved.is_empty(), "{report:?}");
             let task = held(&fx).unwrap();
-            assert_eq!((task.group.as_str(), task.attempts, task.diagnose), (MOVING, 0, false));
+            assert_eq!((task.group.as_str(), task.attempts, task.diagnose), (MOVING, attempts, false));
+            // The next pass finds nothing to change.
+            let steps = task.step.clone();
+            pass(&ctx, 4).unwrap();
+            assert_eq!((held(&fx).unwrap().step, held(&fx).unwrap().updated_at), (steps, task.updated_at));
         }
         assert!(daemon.calls.borrow().is_empty());
         assert!(fx.fleet.read(|conn| DecisionRepo::new(conn).list_for_node(fx.node)).unwrap().is_empty());

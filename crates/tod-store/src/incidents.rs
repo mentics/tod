@@ -1036,6 +1036,9 @@ fn opens_on_first_sighting(signature: &str) -> bool {
 pub const ENVIRONMENT_CHECK_MS: i64 = 60 * 1000;
 /// Looks that found it down before the user is asked.
 const ENVIRONMENT_LOOKS: u32 = 3;
+/// The same, for Docker or a container that does not answer: a Mac asleep
+/// freezes it for as long as it sleeps, and it answers again on waking.
+const NO_ANSWER_LOOKS: u32 = 120;
 /// A thing tod started, or that came back [`ENVIRONMENT_FLAPS`] times, within
 /// this long and is down again is not fixed by looking or starting once more.
 const ENVIRONMENT_FLAP_MS: i64 = 60 * 60 * 1000;
@@ -1512,6 +1515,9 @@ fn escalation_due(incident: &Incident, now: i64) -> bool {
     }
     match incident.kind {
         Kind::Auth | Kind::ToolBroken => true,
+        Kind::Environment if crate::incident_class::Down::clears_by_itself(&incident.signature) => {
+            incident.probe_attempts >= NO_ANSWER_LOOKS
+        }
         Kind::Environment => incident.probe_attempts >= ENVIRONMENT_LOOKS,
         _ => now - incident.first_seen >= ESCALATE_AFTER_MS,
     }

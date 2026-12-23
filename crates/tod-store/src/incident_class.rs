@@ -99,15 +99,26 @@ pub enum Down {
     Docker,
     /// A dev container that is stopped, or gone.
     Container(String),
+    /// Docker (`None`), or a dev container that runs, does not answer: frozen,
+    /// as OrbStack's are while the Mac sleeps. Starting it would do nothing.
+    NoAnswer(Option<String>),
     /// `program` is not found here, or in a dev container.
     Program { program: String, container: Option<String> },
 }
 
 impl Down {
+    /// Whether waiting is likely to end it (the machine wakes up), so the user
+    /// is asked much later than for something stopped or missing.
+    pub fn clears_by_itself(signature: &str) -> bool {
+        matches!(Down::of_signature(signature), Some(Down::NoAnswer(_)))
+    }
+
     pub fn signature(&self) -> String {
         match self {
             Down::Docker => "environment:docker".into(),
             Down::Container(name) => format!("environment:container:{name}"),
+            Down::NoAnswer(None) => "environment:no-answer".into(),
+            Down::NoAnswer(Some(name)) => format!("environment:no-answer:{name}"),
             Down::Program { program, container: None } => format!("environment:program:{program}"),
             Down::Program { program, container: Some(c) } => format!("environment:program:{program}:{c}"),
         }
@@ -118,6 +129,12 @@ impl Down {
         let rest = signature.strip_prefix("environment:")?;
         if rest == "docker" {
             return Some(Down::Docker);
+        }
+        if rest == "no-answer" {
+            return Some(Down::NoAnswer(None));
+        }
+        if let Some(name) = rest.strip_prefix("no-answer:") {
+            return Some(Down::NoAnswer(Some(name.into())));
         }
         if let Some(name) = rest.strip_prefix("container:") {
             return Some(Down::Container(name.into()));
@@ -133,6 +150,8 @@ impl Down {
         match self {
             Down::Docker => "Docker is not running".into(),
             Down::Container(name) => format!("Dev container {name} is not running"),
+            Down::NoAnswer(None) => "Docker is not answering".into(),
+            Down::NoAnswer(Some(name)) => format!("Dev container {name} is not answering"),
             Down::Program { program, container: None } => format!("{program} was not found on this machine"),
             Down::Program { program, container: Some(c) } => format!("{program} was not found in dev container {c}"),
         }
@@ -163,6 +182,12 @@ fn down(error: &str, lower: &str) -> Option<Down> {
     }
     if let Some(name) = name_after(error, "Dev container `").filter(|_| error.contains("` is not running")) {
         return Some(Down::Container(name.into()));
+    }
+    if let Some(name) = name_after(error, "Dev container `").filter(|_| error.contains("` is not answering")) {
+        return Some(Down::NoAnswer(Some(name.into())));
+    }
+    if lower.contains("s: docker is not answering") {
+        return Some(Down::NoAnswer(None));
     }
     if let Some(name) = name_after(error, "No container named `").filter(|_| lower.contains("no such container")) {
         return Some(Down::Container(name.into()));
@@ -621,6 +646,14 @@ mod tests {
             (
                 "No `treehouse` on the PATH where /w/repo (in dev-1) is (tod looked with `sh -c` and `bash -lc`)",
                 "environment:program:treehouse:dev-1",
+            ),
+            (
+                "fetch origin: Dev container `dev-1` is not answering (`git` in /w was stopped)",
+                "environment:no-answer:dev-1",
+            ),
+            (
+                "No container named `dev-1`: docker inspect --type container dev-1 timed out after 8s: Docker is not answering",
+                "environment:no-answer",
             ),
         ] {
             let c = classify(Source::Agent, error);

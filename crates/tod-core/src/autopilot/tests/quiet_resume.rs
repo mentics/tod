@@ -254,3 +254,22 @@ fn a_waiting_run_crossing_a_step_boundary_with_nothing_to_push_keeps_its_waiting
     assert_eq!(after.since, before.since, "{after:?}");
     assert_eq!(after.reason_kind, crate::run_state::kind::WAITING_OUTSIDE, "{after:?}");
 }
+
+/// Seen live: a re-check held up for an hour read as "nothing is looking at
+/// it". One that takes long says it is running, and stops saying so when done.
+#[test]
+fn a_re_check_that_takes_long_holds_the_run_lease_until_it_ends() {
+    let fx = setup();
+    let short = crate::autopilot::local::LateLease::start(fx.fleet.clone(), fx.node, std::time::Duration::from_secs(60)).unwrap();
+    assert!(!live_run_lease(&fx));
+    drop(short);
+    assert!(!live_run_lease(&fx), "one that ends soon never took it");
+    let long = crate::autopilot::local::LateLease::start(fx.fleet.clone(), fx.node, std::time::Duration::from_millis(1)).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !live_run_lease(&fx) {
+        assert!(std::time::Instant::now() < deadline, "no lease was taken");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    drop(long);
+    assert!(!live_run_lease(&fx));
+}

@@ -299,13 +299,86 @@ fn output(command: &mut Command) -> Result<Output> {
         .with_context(|| "run docker (is Docker installed and running?)")
 }
 
+/// How long a `docker` command that only reads may take before Docker counts
+/// as not answering.
+const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 fn docker(args: &[&str]) -> Result<String> {
-    let out = output(docker_command()?.args(args))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let (ok, out, err) = docker_within(READ_TIMEOUT, args)?;
+    if !ok {
         bail!("docker {}: {err}", args.first().copied().unwrap_or_default());
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// How often a container is asked whether it still answers while a command in
+/// it runs, and how many times in a row it may stay silent. A frozen container
+/// (OrbStack freezes them while the Mac sleeps) never ends the command, which
+/// once held runs for an hour.
+const ANSWER_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+const ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+const ANSWER_MISSES: u32 = 4;
+
+/// Whether `container` runs a command now. The error of one that does not
+/// reply in time says it is not answering.
+pub fn answers(container: &str) -> Result<()> {
+    validate_container_ref(container)?;
+    let (ok, _, err) = docker_within(ANSWER_TIMEOUT, &["exec", container, "true"])
+        .with_context(|| not_answering(container))?;
+    if !ok {
+        bail!("docker exec in `{container}`: {err}");
+    }
+    Ok(())
+}
+
+/// The words an incident is recognised by (`tod_store::incident_class`).
+fn not_answering(container: &str) -> String {
+    format!("Dev container `{container}` is not answering")
+}
+
+/// Runs `command`, however long it takes, while `silent` (asked every `every`)
+/// does not say `misses` times in a row that nothing answers: then the command
+/// is stopped here and `None` comes back.
+fn output_while_answering(
+    command: &mut Command,
+    every: std::time::Duration,
+    misses: u32,
+    silent: impl Fn() -> bool,
+) -> Result<Option<Output>> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| "run docker (is Docker installed and running?)")?;
+    let out = drain(child.stdout.take().context("docker's stdout")?);
+    let err = drain(child.stderr.take().context("docker's stderr")?);
+    let mut asked = std::time::Instant::now();
+    let mut missed = 0;
+    let mut nap = std::time::Duration::from_millis(1);
+    let status = loop {
+        if let Some(status) = child.try_wait().context("wait for docker")? {
+            break status;
+        }
+        if asked.elapsed() >= every {
+            missed = if silent() { missed + 1 } else { 0 };
+            asked = std::time::Instant::now();
+            if missed >= misses {
+                // It may have ended while the last question waited.
+                if let Some(status) = child.try_wait().context("wait for docker")? {
+                    break status;
+                }
+                child.kill().context("stop the docker command")?;
+                child.wait().context("wait for the stopped docker command")?;
+                return Ok(None);
+            }
+        }
+        std::thread::sleep(nap);
+        nap = (nap * 2).min(std::time::Duration::from_millis(50));
+    };
+    let stdout = out.join().map_err(|_| anyhow::anyhow!("reading docker's output panicked"))?;
+    let stderr = err.join().map_err(|_| anyhow::anyhow!("reading docker's errors panicked"))?;
+    Ok(Some(Output { status, stdout, stderr }))
 }
 
 /// Running containers, dev containers first.
@@ -365,14 +438,11 @@ impl From<PsLine> for ContainerSummary {
 /// `docker inspect` one container by name or id.
 pub fn inspect(container: &str) -> Result<ContainerInfo> {
     validate_container_ref(container)?;
-    let out = output(docker_command()?.args(["inspect", "--type", "container", container]))?;
-    if !out.status.success() {
-        bail!(
-            "No container named `{container}` (docker: {})",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
+    let (ok, out, err) = docker_within(READ_TIMEOUT, &["inspect", "--type", "container", container])?;
+    if !ok {
+        bail!("No container named `{container}` (docker: {err})");
     }
-    let value: Value = serde_json::from_slice(&out.stdout).context("parse docker inspect")?;
+    let value: Value = serde_json::from_slice(&out).context("parse docker inspect")?;
     let item = value
         .as_array()
         .and_then(|items| items.first())
@@ -516,7 +586,7 @@ fn docker_within(limit: std::time::Duration, args: &[&str]) -> Result<(bool, Vec
         if std::time::Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            bail!("docker {} timed out after {}s", args.join(" "), limit.as_secs());
+            bail!("docker {} timed out after {}s: Docker is not answering", args.join(" "), limit.as_secs());
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
@@ -899,7 +969,11 @@ impl ContainerExec {
     /// Run `program args…` in `dir` and collect its output.
     pub fn output(&self, dir: &str, program: &str, args: &[&str]) -> Result<Output> {
         let mut command = self.command(dir, program, args)?;
-        output(&mut command)
+        // A container that is stopped ends the command itself.
+        let silent = || answers(&self.id).is_err();
+        output_while_answering(&mut command, ANSWER_EVERY, ANSWER_MISSES, silent)?.with_context(|| {
+            format!("{} (`{program}` in {dir} was stopped)", not_answering(&self.name))
+        })
     }
 
     /// Whether `path` is a directory in the container.
@@ -1083,6 +1157,61 @@ pub fn prepare_sshd(container: &str, user: &str, public_key: &str) -> Result<()>
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Seen live: OrbStack froze its containers while the Mac slept, and a
+    /// `docker exec` never returned.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_is_stopped_only_when_its_container_stays_silent() {
+        let ms = std::time::Duration::from_millis;
+        let sh = |script: &str| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            command
+        };
+        let began = std::time::Instant::now();
+        let mut hangs = Command::new("sleep");
+        hangs.arg("60");
+        assert!(output_while_answering(&mut hangs, ms(20), 3, || true).unwrap().is_none());
+        assert!(began.elapsed() < std::time::Duration::from_secs(30));
+
+        // It answers again before the last miss: a slow command is left alone.
+        let asked = std::cell::Cell::new(0);
+        let flaky = || {
+            asked.set(asked.get() + 1);
+            asked.get() % 3 != 0
+        };
+        let out = output_while_answering(&mut sh("sleep 0.6; echo done; echo oops >&2; exit 3"), ms(20), 3, flaky);
+        let out = out.unwrap().expect("not stopped");
+        assert!(asked.get() > 3, "{}", asked.get());
+        assert_eq!((out.status.code(), &out.stdout[..], &out.stderr[..]), (Some(3), &b"done\n"[..], &b"oops\n"[..]));
+
+        // More output than a pipe holds.
+        let big = output_while_answering(&mut sh("head -c 300000 /dev/zero"), ms(20), 3, || false).unwrap().unwrap();
+        assert_eq!(big.stdout.len(), 300_000);
+    }
+
+    /// Against Docker itself: a command in a paused container is stopped. Needs
+    /// `TOD_TEST_PAUSED_CONTAINER`, a running container this test pauses.
+    #[test]
+    fn a_command_in_a_real_paused_container_is_stopped() {
+        let Ok(name) = std::env::var("TOD_TEST_PAUSED_CONTAINER") else { return };
+        answers(&name).unwrap();
+        let exec = ContainerExec::connect(&name).unwrap();
+        let mut command = exec.command("/", "sleep", &["100"]).unwrap();
+        let pause = std::thread::spawn({
+            let name = name.clone();
+            move || {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                docker(&["pause", &name]).unwrap();
+            }
+        });
+        let every = std::time::Duration::from_secs(3);
+        assert!(output_while_answering(&mut command, every, 2, || answers(&name).is_err()).unwrap().is_none());
+        pause.join().unwrap();
+        docker(&["unpause", &name]).unwrap();
+        answers(&name).unwrap();
+    }
 
     #[cfg(unix)]
     #[test]

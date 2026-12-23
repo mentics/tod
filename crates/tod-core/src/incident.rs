@@ -233,6 +233,7 @@ pub fn refusal(parking: &Parking) -> String {
 fn fix_command(signature: &str) -> String {
     match Down::of_signature(signature) {
         Some(Down::Container(name)) => format!("docker start {name}"),
+        Some(Down::NoAnswer(Some(name))) => format!("docker restart {name}"),
         _ if signature == "auth:aws" => "aws sso login".into(),
         _ => String::new(),
     }
@@ -242,6 +243,8 @@ fn need_text(incident: &Incident) -> String {
     match Down::of_signature(&incident.signature) {
         Some(Down::Docker) => return "Docker running on this machine".into(),
         Some(Down::Container(name)) => return format!("Dev container {name} running"),
+        Some(Down::NoAnswer(None)) => return "Docker answering on this machine (restart it if it is stuck)".into(),
+        Some(Down::NoAnswer(Some(name))) => return format!("Dev container {name} answering (restart it if it is stuck)"),
         Some(Down::Program { program, container: None }) => {
             return format!("{program} installed on this machine, or its path set in Settings");
         }

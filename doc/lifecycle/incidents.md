@@ -24,7 +24,7 @@ itself: it reports what it sees and the daemon parks and holds it (see
 | `service_down` | `service_down:github`, `service_down:<host>` | yes |
 | `provider` | `provider:overloaded`, `provider:rate_limit`, `provider:not_offered:<host>:<model\|effort>:<value>` (agent turns) | yes |
 | `tool_broken` | `tool_broken:<hash>` (`tod-cli`, shims) | yes |
-| `environment` | `environment:docker`, `environment:container:<name>`, `environment:program:<name>[:<container>]` | yes, at the first sighting |
+| `environment` | `environment:docker`, `environment:container:<name>`, `environment:program:<name>[:<container>]`, `environment:no-answer[:<container>]` | yes, at the first sighting |
 | `ci_infra` | `ci_infra:<kind>` (`github::infra_kind`) | no: rerun per job |
 | `work` | everything else, including a spent GitHub rate limit | no |
 
@@ -90,6 +90,11 @@ of failing, and a run that had already failed on it is taken in.
   user request for the incident, with the command. It goes on looking, so the
   request withdraws itself when the thing is back; an answer that did not help
   is asked again.
+- Docker, or a container that runs, **not answering** (`environment:no-answer[:<name>]`;
+  OrbStack freezes containers while the Mac sleeps): a command in a container has
+  no time limit, but is stopped once the container is silent 4 times in a row,
+  asked every minute. The task waits and resumes when it answers. The user is asked
+  only after 120 looks.
 
 ## Escalation, once per incident
 
