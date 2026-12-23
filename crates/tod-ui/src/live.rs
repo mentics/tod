@@ -1317,6 +1317,7 @@ fn prepare_workflow_files(
 fn load_records(
     fleet: &tod_store::fleet::FleetStore,
 ) -> Result<Vec<Record>, Box<dyn std::error::Error>> {
+    tod_core::ref_links::refresh(fleet)?;
     let records = fleet.read(|conn| {
         let lists = ListRepo::new(conn).list_all()?;
         let placements = OutlineRepo::new(conn);

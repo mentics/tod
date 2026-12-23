@@ -1060,6 +1060,8 @@ The interactive mockup of the app (`crates/tod-ui`) is checked in at [doc/redesi
 
 Show a node, list or task by `tod_store::outline::DisplayTitle` (`x.display_title()`): with a ticket it is `TICKET: title`, else the title. A new type that has a title implements `title_parts`; a view that draws the ticket as its own link uses `TitleParts::ticket_prefix`. Never format the ticket into a title by hand, and never store it there. The raw `title` field is only for edit inputs, comparisons, and agent or CLI data, where the ticket is a field of its own.
 
+A ticket id or pull request shown anywhere is a link the system opens: draw the text with `tod_ui::links::text` (prose goes through `tod_ui::markdown`, which does it), never a plain `text`. `tod_core::ref_links` says what is one and where it leads.
+
 ### Dynamic text must be selectable
 
 Any text whose content is data rather than fixed UI chrome (error messages, status strings, agent replies, transcripts, query results, criteria/detail rows, etc.) must be selectable, so the user can drag-select and copy it everywhere in the app. Static chrome (button labels, section headings, fixed captions) may stay plain text.

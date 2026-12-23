@@ -647,13 +647,13 @@ impl Blockers {
                             .min_w(0.)
                             .gap(1.)
                             .child(
-                                text(name)
+                                crate::links::text(name)
                                     .w_full()
                                     .text_size(crate::theme::TEXT_SM)
                                     .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
                             )
                             .child(
-                                text(under)
+                                crate::links::text(under)
                                     .w_full()
                                     .text_size(12.)
                                     .text_color(tok::TEXT_SECONDARY)

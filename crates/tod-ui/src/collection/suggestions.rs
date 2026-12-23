@@ -230,7 +230,7 @@ fn one(slot: Slot, saved: &Rc<SavedCollection>, shared: &Rc<Shared>, item: &str,
         .rounded(crate::theme::RADIUS_MD)
         .border(1.)
         .border_color(tok::BORDER)
-        .child(text(suggestion.title.clone()).id(id("title")).selectable(true).w_full().text_wrap(true).text_size(crate::theme::TEXT_SM).font_weight(500));
+        .child(crate::links::text(suggestion.title.clone()).id(id("title")).selectable(true).w_full().text_wrap(true).text_size(crate::theme::TEXT_SM).font_weight(500));
     if !suggestion.body.trim().is_empty() {
         card = card.child(
             crate::markdown::linked(&suggestion.body, &id("body"), crate::theme::TEXT_SM, 400, saved.opener(item))

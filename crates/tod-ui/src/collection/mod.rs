@@ -2843,8 +2843,8 @@ fn list_row(collection: &Collection, item: Row, columns: &[Column], first_headin
                 .active(|style| style.bg(rgba(0)))
                 .child(match heading {
                     // A group heading: its name and count, quieter than the rows.
-                    Some(_) => text(item.name).text_size(12.).text_color(zgx::theme::tok::TEXT_SECONDARY),
-                    None => text(item.name).min_w(0.).text_overflow(TextOverflow::Ellipsis),
+                    Some(_) => crate::links::text(item.name.to_string()).text_size(12.).text_color(zgx::theme::tok::TEXT_SECONDARY),
+                    None => crate::links::text(item.name.to_string()).min_w(0.).text_overflow(TextOverflow::Ellipsis),
                 })
                 // What tells it from a row of the same name.
                 .children(qualifier.map(|qualifier| {
@@ -3714,7 +3714,7 @@ fn inspect_heading(slot: Slot, reference: String, name: String) -> View {
     column()
         .w_full()
         .gap(2.)
-        .child(text(name).id(slot.id("inspector-heading")).selectable(true).w_full().text_wrap(true).font_weight(500).text_size(crate::theme::TEXT_MD))
+        .child(crate::links::text(name).id(slot.id("inspector-heading")).selectable(true).w_full().text_wrap(true).font_weight(500).text_size(crate::theme::TEXT_MD))
         .child(
             text(reference)
                 .id(slot.id("inspector-reference"))
@@ -3724,6 +3724,10 @@ fn inspect_heading(slot: Slot, reference: String, name: String) -> View {
                 .text_color(tok::TEXT_TERTIARY)
                 .mb(6.),
         )
+        // A ticket that leads nowhere says why, rather than only being plain.
+        .children(tod_core::ref_links::current().problem().map(|why| {
+            text(why.to_string()).id(slot.id("inspector-link-problem")).selectable(true).w_full().text_wrap(true).text_size(crate::theme::TEXT_XS).text_color(tok::DANGER)
+        }))
 }
 
 /// Scroll the inspector in `slot` until `name` shows, then press it.
@@ -5676,9 +5680,8 @@ impl Panels {
                             .bg(rgba(0))
                             .hover(|style| style.bg(zgx::theme::tok::ACCENT))
                             .child(
-                                text(item.name.to_string())
+                                crate::links::text(item.name.to_string())
                                     .id(Slot(slot).id("inspector-title"))
-                                    .accessible_description(item.id.to_string())
                                     .min_w(0.)
                                     .text_size(crate::theme::TEXT_MD)
                                     .font_weight(500)

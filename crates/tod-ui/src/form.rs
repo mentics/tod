@@ -92,7 +92,7 @@ pub fn action(id: String, label: &str, click: impl Fn() + 'static) -> View {
 
 /// Text that is data: it can be selected and copied.
 pub fn says(id: String, what: impl Into<String>) -> View {
-    text(what.into()).id(id).selectable(true).w_full().text_wrap(true).text_size(theme::TEXT_SM).text_color(tok::TEXT_SECONDARY)
+    crate::links::text(what).id(id).selectable(true).w_full().text_wrap(true).text_size(theme::TEXT_SM).text_color(tok::TEXT_SECONDARY).into()
 }
 
 pub fn hint(what: impl Into<String>) -> View {

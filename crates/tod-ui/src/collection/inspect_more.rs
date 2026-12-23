@@ -757,7 +757,7 @@ pub(super) fn fields(slot: Slot, saved: &Rc<SavedCollection>, item: Item) -> Vie
         move |name: &'static str, toggles: bool| {
             let id = slot.id(&format!("field-{}", name.to_lowercase().replace(' ', "-")));
             let shown = switch(value_of(name), move |value: String, _| {
-                text(value).id(id.clone()).text_wrap(true).text_size(crate::theme::TEXT_SM)
+                crate::links::text(value).id(id.clone()).text_wrap(true).text_size(crate::theme::TEXT_SM).into()
             });
             if !toggles {
                 return pair(name, column().child(shown));
@@ -1881,7 +1881,7 @@ pub(super) fn activity_section(slot: Slot, saved: &Rc<SavedCollection>, item: It
                 .w_full()
                 .gap(8.)
                 .child(
-                    text(what)
+                    crate::links::text(what)
                         .grow()
                         .min_w(0.)
                         .text_wrap(true)

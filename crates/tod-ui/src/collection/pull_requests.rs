@@ -582,7 +582,15 @@ fn rows(here: &Here) -> View {
 
 /// A pull request's name, which opens it on GitHub, its state, and Copy link.
 fn title(here: &Here, key: &str, pr: &NodePr, words: &str, state: Option<PullState>) -> View {
-    let link = text_span(words.to_string()).text_size(crate::theme::TEXT_SM).text_color(tok::ACCENT).href(pr.url.clone());
+    // The title leads to the pull request, and a ticket id in it to the ticket.
+    let run = crate::markdown::Run { text: words.to_string(), ..Default::default() };
+    let links = tod_core::ref_links::current();
+    let mut spans: Vec<TextSpan> = crate::links::split(std::slice::from_ref(&run), &links)
+        .into_iter()
+        .map(|(run, ticket)| {
+            text_span(run.text).text_size(crate::theme::TEXT_SM).text_color(tok::ACCENT).href(ticket.unwrap_or_else(|| pr.url.clone()))
+        })
+        .collect();
     let after = state.map(|state| format!(" · {}", pr_panel::state_word(state))).unwrap_or_default();
     let (here, key, url) = (here.clone(), key.to_string(), pr.url.clone());
     let name = tod_core::pr_readiness::pr_label(pr);
@@ -598,7 +606,10 @@ fn title(here: &Here, key: &str, pr: &NodePr, words: &str, state: Option<PullSta
                 .min_w(0.)
                 .text_wrap(true)
                 .text_color(tok::TEXT_SECONDARY)
-                .children([link, text_span(after).text_size(crate::theme::TEXT_SM)]),
+                .children({
+                    spans.push(text_span(after).text_size(crate::theme::TEXT_SM));
+                    spans
+                }),
         )
         .child(component(move |cx| {
             let platform = cx.try_service::<PlatformService>();

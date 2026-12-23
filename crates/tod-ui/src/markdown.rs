@@ -19,6 +19,8 @@ pub struct Run {
     pub code: bool,
     /// The code it names (`path:line`, or a link's path), for an [`Opener`].
     pub target: Option<String>,
+    /// The web page a written link names.
+    pub href: Option<String>,
 }
 
 /// Opens the code a reference in the text names.
@@ -231,9 +233,11 @@ pub fn inline(text: &str) -> Vec<Run> {
                 if let Some(end) = find(close + 2, &[')']) {
                     push(&mut runs, &mut plain);
                     let to: String = chars[close + 2..end].iter().collect();
+                    let web = to.trim().trim_start_matches('<').trim_end_matches('>');
+                    let web = (web.starts_with("https://") || web.starts_with("http://")).then(|| web.to_string());
                     let to = tod_core::open_work::is_code_target(&to).then(|| to.trim().to_string());
                     runs.extend(
-                        inline(&chars[open + 1..close].iter().collect::<String>()).into_iter().map(|run| Run { target: to.clone(), ..run }),
+                        inline(&chars[open + 1..close].iter().collect::<String>()).into_iter().map(|run| Run { target: to.clone(), href: web.clone(), ..run }),
                     );
                     i = end + 1;
                     continue;
@@ -275,8 +279,10 @@ pub fn with_code_refs(runs: &[Run]) -> Vec<Run> {
 
 fn spans(runs: &[Run], size: f32, weight: u16, open: Option<&Opener>) -> Vec<TextSpan> {
     let runs = if open.is_some() { with_code_refs(runs) } else { runs.to_vec() };
-    runs.iter()
-        .map(|run| {
+    let links = tod_core::ref_links::current();
+    crate::links::split(&runs, &links)
+        .iter()
+        .map(|(run, url)| {
             let mut span = text_span(run.text.clone()).text_size(size);
             span = span.font_weight(if run.bold { weight.max(600) } else { weight });
             if run.italic {
@@ -289,6 +295,9 @@ fn spans(runs: &[Run], size: f32, weight: u16, open: Option<&Opener>) -> Vec<Tex
                     .background(tok::SURFACE_SUNKEN)
                     .padding(3., 0.)
                     .radius(3.);
+            }
+            if let Some(url) = url {
+                span = crate::links::link(span, url);
             }
             if let (Some(open), Some(target)) = (open, &run.target) {
                 let (open, target) = (open.clone(), target.clone());

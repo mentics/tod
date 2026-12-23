@@ -691,12 +691,20 @@ impl Panel {
                     ticket.request(AT, Change::Ticket(to));
                 }),
             ))
+            // The field edits the id; this is the ticket it names, as a link.
+            .child(switch_or_none(self.part(|s| Some(s.ticket.clone())), |ticket, _| {
+                ticket.filter(|t| !t.is_empty()).map(|ticket| crate::links::text(ticket).text_size(crate::theme::TEXT_SM).into())
+            }))
             .child(named(
                 "Pull request",
                 text_setting(self.id("pull-request"), "Pull request", "https://github.com/…/pull/1", self.words(|s| s.pull_request.clone()), move |to| {
                     pull.request(AT, Change::PullRequest(to));
                 }),
             ))
+            // The first link, as one to open; the others below it.
+            .child(switch_or_none(self.part(|s| Some(s.pull_request.clone())), |link, _| {
+                link.filter(|l| !l.is_empty()).map(|link| crate::links::text(link).text_wrap(true).text_size(crate::theme::TEXT_SM).into())
+            }))
             .child(switch_or_none(self.part(|s| Some(s.more_pull_requests.join("\n"))), move |links, _| {
                 links.filter(|l| !l.is_empty()).map(|links| says(more.clone(), links))
             }))

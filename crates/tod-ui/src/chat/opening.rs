@@ -2,7 +2,10 @@
 //! editor, and the conversation itself, in its agent's own command line
 //! (`tod_core::open_work`). What it came to shows under the header.
 
-use tod_core::open_work::{self, Failure, Open};
+use tod_core::{
+    open_work::{self, Failure, Open},
+    ref_links::{self, RefLinks},
+};
 use tokio::sync::mpsc::unbounded_channel;
 use zgx::{compose::prelude::*, theme::tok};
 
@@ -104,6 +107,7 @@ impl Panel {
 pub(super) fn linked(markdown: &str) -> String {
     let mut out = String::with_capacity(markdown.len());
     let mut fence: Option<&str> = None;
+    let links = ref_links::current();
     for line in markdown.split_inclusive('\n') {
         let start = line.trim_start();
         let mark = ["```", "~~~"].into_iter().find(|mark| start.starts_with(mark));
@@ -111,7 +115,9 @@ pub(super) fn linked(markdown: &str) -> String {
             (None, Some(mark)) => fence = Some(mark),
             (Some(open), Some(mark)) if open == mark => fence = None,
             (None, None) => {
-                link_line(line, &mut out);
+                let mut code = String::new();
+                link_line(line, &mut code);
+                link_tickets(&code, &links, &mut out);
                 continue;
             }
             _ => {}
@@ -119,6 +125,24 @@ pub(super) fn linked(markdown: &str) -> String {
         out.push_str(line);
     }
     out
+}
+
+/// `line` with the ticket ids outside its code spans and links made links.
+fn link_tickets(line: &str, links: &RefLinks, out: &mut String) {
+    let mut from = 0;
+    for (at, url) in links.find(line) {
+        let (before, after) = (&line[..at.start], &line[at.end..]);
+        let in_code = before.matches('`').count() % 2 == 1;
+        let in_target = before.rfind("](").is_some_and(|open| !before[open..].contains(')'));
+        let in_label = before.rfind('[').is_some_and(|open| !before[open..].contains(']')) && after.contains(']');
+        if in_code || in_target || in_label || before.ends_with('<') {
+            continue;
+        }
+        out.push_str(&line[from..at.start]);
+        out.push_str(&format!("[{}](<{url}>)", &line[at.clone()]));
+        from = at.end;
+    }
+    out.push_str(&line[from..]);
 }
 
 fn link_line(line: &str, out: &mut String) {

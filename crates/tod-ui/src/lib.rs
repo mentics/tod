@@ -6,6 +6,7 @@ mod icons;
 mod list;
 mod collection;
 mod markdown;
+mod links;
 mod appearance;
 mod shell;
 mod text_box;

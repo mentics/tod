@@ -905,7 +905,7 @@ impl Shepherd {
                             .min_w(0.)
                             .gap(1.)
                             .child(
-                                text(if first { format!("{name}  · next") } else { name })
+                                crate::links::text(if first { format!("{name}  · next") } else { name })
                                     .w_full()
                                     .text_size(crate::theme::TEXT_SM)
                                     .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
@@ -935,13 +935,13 @@ impl Shepherd {
                 let title = fix.summary.lines().next().unwrap_or_default().to_string();
                 body = body
                     .child(
-                        text(title)
+                        crate::links::text(title)
                             .w_full()
                             .text_size(crate::theme::TEXT_SM)
                             .text_overflow(zgx::text_layout::TextOverflow::Ellipsis),
                     )
                     .child(
-                        text(stalled)
+                        crate::links::text(stalled)
                             .w_full()
                             .text_size(12.)
                             .text_color(tok::TEXT_SECONDARY)

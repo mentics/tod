@@ -1345,7 +1345,7 @@ impl Panel {
                     .child(crate::icons::icon("info-circle", 13.))
                     .child(text("About").text_size(12.).text_color(zgx::theme::tok::TEXT_TERTIARY))
                     .child(
-                        text(head.title)
+                        crate::links::text(head.title)
                             .min_w(0.)
                             .text_size(12.)
                             .text_color(zgx::theme::tok::ACCENT)
@@ -1539,7 +1539,7 @@ impl Panel {
                         .hover(|style| style.bg(zgx::theme::tok::HOVER))
                         .child(div().w(14.).shrink_0().children(mark.map(|mark| bubble(mark, 13.))))
                         .child(
-                            text(title)
+                            crate::links::text(title)
                                 .grow()
                                 .min_w(0.)
                                 .text_size(12.)
