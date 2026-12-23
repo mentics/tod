@@ -317,9 +317,13 @@ pub struct NavigateHook {
 /// `Menu::Runner` is open; `key` gets every key meanwhile.
 #[derive(Clone)]
 pub struct RunnerHook {
-    pub view: Rc<dyn Fn(Option<zgx::scene::Rect>) -> View>,
+    pub view: Rc<dyn Fn(Option<zgx::scene::Rect>, MenuSurface) -> View>,
     pub key: Rc<dyn Fn(&Key)>,
 }
+
+/// The open menu's own box, set when it is drawn: a press anywhere else
+/// closes the menu (`Shell::dismiss_menu`).
+pub type MenuSurface = Rc<std::cell::Cell<Option<zgx::scene::NodeId>>>;
 
 /// What a slot holds that the shell can show: its panel and the body view.
 pub struct Hosted {
@@ -378,6 +382,7 @@ pub struct Shell {
     /// The saved collections a source can be, as (id, name).
     navigate: Rc<std::cell::RefCell<Option<NavigateHook>>>,
     runner: Rc<std::cell::RefCell<Option<RunnerHook>>>,
+    menu_surface: MenuSurface,
     collections: Rc<std::cell::RefCell<Option<Rc<dyn Fn() -> Vec<(String, String)>>>>>,
     /// The Shepherd's one source, kept with its state rather than the view:
     /// read it, and change it.
@@ -459,6 +464,7 @@ impl Shell {
             notices: Default::default(),
             navigate: Default::default(),
             runner: Default::default(),
+            menu_surface: Default::default(),
             collections: Default::default(),
             shepherd_source: Default::default(),
             themes: themes.clone(),
@@ -724,6 +730,16 @@ impl Shell {
         };
         self.set_follow(slot, entries[pick].1.clone());
         true
+    }
+
+    /// Split the focused slot and open Set Panel on the new, empty one.
+    pub fn split(&self, axis: Axis) {
+        if self.changed(|layout| {
+            layout.split(axis);
+            true
+        }) {
+            self.open_menu(Menu::SetPanel);
+        }
     }
 
     pub fn focus(&self, slot: SlotId) {
@@ -1852,6 +1868,30 @@ impl Shell {
         self.state.update(|state| state.menu = None);
     }
 
+    /// A press at `target`: outside the open menu, it closes the menu and goes
+    /// no further, so what opened the menu does not reopen it. True when it
+    /// did. The questions (an unsaved collection, an undo conflict) are dialogs,
+    /// not menus, and wait for their answer.
+    fn dismiss_menu(&self, root: &NodeHandle, target: zgx::scene::NodeId) -> bool {
+        let menu = self.state.with_untracked(|state| state.menu);
+        if matches!(menu, None | Some(Menu::Unsaved | Menu::UndoConflict)) {
+            return false;
+        }
+        let (Some(surface), Some(scene)) = (self.menu_surface.get(), root.scene()) else { return false };
+        {
+            let scene = scene.borrow();
+            let mut node = Some(target);
+            while let Some(id) = node {
+                if id == surface {
+                    return false;
+                }
+                node = scene.parent(id);
+            }
+        }
+        self.close_menu();
+        true
+    }
+
     pub fn switch_view(&self, index: usize) {
         // Leaving a view closes its panels: an `<unsaved>` collection asks first.
         let slots: Vec<SlotId> = self.layout().slots().collect();
@@ -2369,6 +2409,18 @@ impl Shell {
         {
             return true;
         }
+        if matches!(key, Key::Enter)
+            && !primary
+            && !modifiers.alt
+            && !modifiers.shift
+            && self.state.with_untracked(|state| {
+                let layout = state.views.layout();
+                state.menu.is_none() && !state.settings && layout.float().is_none() && layout.panel(layout.focus()).is_none()
+            })
+        {
+            self.open_menu(Menu::SetPanel);
+            return true;
+        }
         let arrow = match key {
             Key::ArrowLeft => Some(Dir::Left),
             Key::ArrowRight => Some(Dir::Right),
@@ -2487,6 +2539,7 @@ impl Shell {
                 // A key the shell handled is the shell's until released: its
                 // release never reaches a panel (which may act on a release).
                 match &event.event {
+                    InputEvent::PointerDown { .. } if root.borrow().as_ref().is_some_and(|root| shell.dismiss_menu(root, event.target)) => {}
                     // A text box, and a surface with its own undo (the workflow graph), keep ⌘Z.
                     InputEvent::KeyDown { key: Key::Character(c), modifiers, .. }
                         if modifiers.primary_shortcut()
@@ -2760,6 +2813,8 @@ impl Shell {
         let click_locate = locate.clone();
         let tab = panel.icon_name();
         let kind = panel.kind_name();
+        let set_panel = (panel != Panel::Keys).then(|| locate.clone());
+        let icon_id = id.clone();
         let own = self.titles.borrow().get(kind).cloned();
         let title_view = match (own, title) {
             (Some(own), _) => {
@@ -2837,17 +2892,32 @@ impl Shell {
                     .h(theme::SLOT_TITLE_HEIGHT)
                     .w_full()
                     .items_center()
-                    .child(tip(&tip_shell, kind, move || {
-                        let shell = tab_shell.clone();
-                        div()
-                            .w(32.)
-                            .h_full()
-                            .items_center()
-                            .justify_center()
-                            .accessible_label(kind)
-                            .reactive_style(move || Styles::new().text_color(rgba(shell.tk().text_secondary)))
-                            .child(icon(tab, 16.))
-                    }))
+                    .child(match set_panel {
+                        // The Keys slot never takes focus, so it has none to set.
+                        None => div().w(32.).h_full().items_center().justify_center().accessible_label(kind).child(icon(tab, 16.)),
+                        Some(locate) => tip(&tip_shell, if cfg!(target_os = "macos") { "Set panel  ⌘P" } else { "Set panel  Ctrl+P" }, move || {
+                            let (shell, open, locate) = (tab_shell.clone(), tab_shell.clone(), locate.clone());
+                            button()
+                                .id(format!("{icon_id}-set-panel"))
+                                .accessible_label(format!("{kind}: set panel"))
+                                .focusable(false)
+                                .w(32.)
+                                .h_full()
+                                .px(0.)
+                                .items_center()
+                                .justify_center()
+                                .bg(rgba(0))
+                                .hover(|style| style.bg(rgba(theme::theme().hover)))
+                                .reactive_style(move || Styles::new().text_color(rgba(shell.tk().text_secondary)))
+                                .child(icon(tab, 16.))
+                                .on_click(move || {
+                                    if let Some(slot) = locate(&open.layout()) {
+                                        open.focus(slot);
+                                        open.open_menu(Menu::SetPanel);
+                                    }
+                                })
+                        }),
+                    })
                     .child(title_view)
                     .child(div().grow())
                     .children(pin),
@@ -3208,7 +3278,7 @@ impl Shell {
         })
     }
 
-    /// Empty slots show their title bar and a way to set the panel.
+    /// Empty slots show a way to the Set Panel menu (Enter, when focused).
     fn empty_slots(&self) -> View {
         let shell = self.clone();
         let available = self.available.clone();
@@ -3233,25 +3303,16 @@ impl Shell {
                 let t = theme::theme();
                 let mut out = div().absolute().top(0.).left(0.).right(0.).bottom(0.).pointer_events(false);
                 for (slot, key) in slots {
-                    let shell = shell.clone();
-                    let pick = shell.available.clone();
-                    let mut list = column().gap(4.).p(12.).child(
-                        text("Empty slot")
-                            .text_size(theme::TEXT_SM)
-                            .text_color(rgba(t.text_tertiary)),
-                    );
-                    for (panel, label) in pick.iter().cloned() {
-                        let shell = shell.clone();
-                        list = list.child(
-                            menu_item(format!("Show {label}")).id(format!("slot-{slot}-set-{label}")).on_click(move || {
-                                let panel = panel.clone();
-                                shell.change(move |layout| {
-                                    layout.set_focus(slot);
-                                    layout.set_panel(slot, Some(panel))
-                                });
-                            }),
-                        );
-                    }
+                    let open = shell.clone();
+                    let list = column()
+                        .gap(4.)
+                        .p(12.)
+                        .items_start()
+                        .child(text("Empty slot").text_size(theme::TEXT_SM).text_color(rgba(t.text_tertiary)))
+                        .child(bar_button(&shell, format!("Set panel…  {SET_PANEL_KEYS}")).id(format!("empty-slot-{slot}-set-panel")).on_click(move || {
+                            open.focus(slot);
+                            open.open_menu(Menu::SetPanel);
+                        }));
                     let (click, focus) = (shell.clone(), shell.state.clone());
                     out = out.child(
                         column()
@@ -3289,10 +3350,13 @@ impl Shell {
         let asked = self.clone();
         let select = move || {
             let unsaved = asked.guard.borrow().as_ref().and_then(|guard| guard.queue.first().copied());
-            state.with(|s| (s.menu, s.appearance.theme, unsaved))
+            state.with(|s| {
+                let about = matches!(s.menu, Some(Menu::SetPanel | Menu::OpenCollection)).then(|| s.views.layout().focus());
+                (s.menu, s.appearance.theme, unsaved, about)
+            })
         };
         let state = self.state.clone();
-        switch_or_none(select, move |(menu, _, _), cx| {
+        switch_or_none(select, move |(menu, ..), cx| {
             let menu = menu?;
             let t = theme::theme();
             let runtime = cx.runtime();
@@ -3405,7 +3469,7 @@ impl Shell {
                 Menu::Runner => {
                     let hook = shell.runner.borrow().clone()?;
                     let area = shell.area.borrow().as_ref().map(|area| area.with_untracked(|area| *area));
-                    return Some((hook.view)(area));
+                    return Some((hook.view)(area, shell.menu_surface.clone()));
                 }
                 Menu::Unsaved => return Some(shell.unsaved_dialog()),
                 Menu::UndoConflict => return Some(shell.conflict_dialog()),
@@ -3516,7 +3580,13 @@ impl Shell {
                 .border_color(rgba(t.border_strong))
                 .bg(rgba(t.menu))
                 .max_h_percent(90.)
-                .on_mount(move |node| node.retain(follow))
+                .on_mount({
+                    let surface = shell.menu_surface.clone();
+                    move |node| {
+                        surface.set(Some(node.node()));
+                        node.retain(follow);
+                    }
+                })
                 .child(body);
             // The source menu opens under its slot's title, at the left.
             if let Menu::Source(slot) = menu
@@ -3530,8 +3600,10 @@ impl Shell {
                         .child(panel.top(theme::SLOT_TITLE_HEIGHT - 2.).left(4.).pointer_events(true)),
                 );
             }
-            // Navigate to opens under the focused slot's title, where the item is named.
-            if menu == Menu::NavigateTo {
+            // Navigate to opens under the focused slot's title, where the item is
+            // named; Set Panel (and Open collection, from it) under its type icon.
+            if matches!(menu, Menu::NavigateTo | Menu::SetPanel | Menu::OpenCollection) {
+                let left = if menu == Menu::NavigateTo { 36. } else { 4. };
                 let rect = shell.state.with_untracked(|s| {
                     let layout = s.views.layout();
                     layout.rects().get(&layout.focus()).copied().or_else(|| layout.float().map(|f| f.anchor.rect()))
@@ -3542,7 +3614,7 @@ impl Shell {
                             .absolute()
                             .style(place(rect))
                             .pointer_events(false)
-                            .child(panel.top(theme::SLOT_TITLE_HEIGHT - 2.).left(36.).pointer_events(true)),
+                            .child(panel.top(theme::SLOT_TITLE_HEIGHT - 2.).left(left).pointer_events(true)),
                     );
                 }
             }
@@ -3696,10 +3768,12 @@ fn place_key((x, y, w, h): RectKey) -> Styles {
         .m(4.)
 }
 
+const SET_PANEL_KEYS: &str = if cfg!(target_os = "macos") { "⌘P" } else { "Ctrl+P" };
+
 fn layout_commands() -> Vec<(&'static str, &'static str, fn(&Shell))> {
     vec![
-        ("Split Right", "layout-split-right", |s| s.change(|l| { l.split(Axis::Horizontal); true })),
-        ("Split Below", "layout-split-below", |s| s.change(|l| { l.split(Axis::Vertical); true })),
+        ("Split Right", "layout-split-right", |s| s.split(Axis::Horizontal)),
+        ("Split Below", "layout-split-below", |s| s.split(Axis::Vertical)),
         ("Resize Slot…  ⌘⌥⇧ arrows", "layout-resize", |s| s.open_menu(Menu::Resize)),
         ("Span Right", "layout-span-right", |s| s.span(Dir::Right)),
         ("Span Left", "layout-span-left", |s| s.span(Dir::Left)),
@@ -3893,10 +3967,10 @@ fn key_groups(panel: Option<&Panel>) -> View {
             );
         }
     };
-    if let Some(panel) = panel
-        && !panel.keys().is_empty()
-    {
-        group(panel.kind_name(), panel.keys());
+    match panel {
+        Some(panel) if !panel.keys().is_empty() => group(panel.kind_name(), panel.keys()),
+        Some(_) => {}
+        None => group("Empty slot", &[("↵", "Choose a panel")]),
     }
     group("Slots", SLOT_KEYS);
     group("Anywhere", ANYWHERE_KEYS);
