@@ -3966,18 +3966,14 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     assert!(view.find("layout-split-right").is_some(), "Layout menu opens with Cmd+Option+L");
     press(ui, Key::Escape, ordinary);
     assert!(view.find("layout-split-right").is_none(), "Escape closes the menu");
-    // The new slot's picker is driven by the keys.
+    // Splitting opens Set Panel on the new slot, and the keys drive it.
     {
         let shell = app.shell.borrow().clone().expect("shell attached");
         let before = shell.layout();
-        shell.change(|layout| {
-            layout.split(shell::layout::Axis::Horizontal);
-            true
-        });
+        shell.split(shell::layout::Axis::Horizontal);
         ui.prepare_frame();
         let slot = shell.layout().focus();
-        press(ui, Key::ArrowDown, ordinary);
-        press(ui, Key::ArrowUp, ordinary);
+        assert!(view.find("set-panel-Inspector").is_some(), "a split asks what goes in the new slot");
         press(ui, Key::ArrowDown, ordinary);
         press(ui, Key::Enter, ordinary);
         ui.prepare_frame();
@@ -4478,9 +4474,11 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
             shell.change(|layout| layout.set_panel(3, None));
             shell.focus(0);
             ui.prepare_frame();
-            collection::click_id(ui, view, "slot-3-set-Conversation");
+            collection::click_id(ui, view, "empty-slot-3-set-panel");
             ui.prepare_frame();
-            assert_eq!(shell.layout().panel(3), Some(&Panel::Conversation), "the first click sets the panel");
+            collection::click_id(ui, view, "set-panel-Conversation");
+            ui.prepare_frame();
+            assert_eq!(shell.layout().panel(3), Some(&Panel::Conversation), "the empty slot opens Set Panel for itself");
             shell.focus(focused);
             shell.change(|layout| layout.set_panel(3, kept_panel.clone()));
             shell.change(|layout| {
