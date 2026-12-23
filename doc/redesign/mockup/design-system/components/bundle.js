@@ -2883,11 +2883,10 @@
     el.addEventListener('click', function (e) {
       if (e.target.closest && e.target.closest('[data-lcedit]')) return;
       if (S.report && !e.target.closest('[data-act="report"]')) return; /* typing and ticking in the report keep what is in it */
-      var was = S.menu && S.menu.kind; if (S.menu && !e.target.closest('.z-menu')) S.menu = null;
+      if (S.menu && !e.target.closest('.z-menu')) { S.menu = null; render(); return; } /* a press elsewhere only closes the menu */
       var t = e.target.closest('[data-act]'), sl = e.target.closest('[data-slot]');
       if (S.help && !e.target.closest('.zw-peek-keys') && !(t && /^help/.test(t.getAttribute('data-act')))) S.help = false;
       if (sl && S.surface === 'view') setFocus(sl.getAttribute('data-slot'));
-      if (t && ((was === 'views' && t.getAttribute('data-act') === 'viewmenu') || (was === 'layout' && t.getAttribute('data-act') === 'layoutmenu'))) { render(); return; }
       if (!t) { render(); return; }
       var a = t.getAttribute('data-act');
       if (a === 'focus' && e.target !== t && e.target.closest('textarea,input')) { render(); return; }

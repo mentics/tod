@@ -2282,7 +2282,7 @@ fn mount(
         );
         if let Some(runner) = panels.runner() {
             let keys = runner.clone();
-            shell.set_runner(shell::view::RunnerHook { view: Rc::new(move |area| runner.view(area)), key: Rc::new(move |key| keys.key(key)) });
+            shell.set_runner(shell::view::RunnerHook { view: Rc::new(move |area, surface| runner.view(area, surface)), key: Rc::new(move |key| keys.key(key)) });
         }
         panels.set_designer(match &app.backend {
             Some(backend) => backend.designer_ops(collection::designer::dock_reader(cx.window_info.clone())),
@@ -3966,6 +3966,35 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     assert!(view.find("layout-split-right").is_some(), "Layout menu opens with Cmd+Option+L");
     press(ui, Key::Escape, ordinary);
     assert!(view.find("layout-split-right").is_none(), "Escape closes the menu");
+    // A press anywhere else closes it too, the title bar included, and the
+    // Layout button closes rather than reopens it.
+    let tap = |ui: &mut zgx::widgets::Ui, x: f32, y: f32| {
+        ui.dispatch(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
+        ui.dispatch(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
+        ui.prepare_frame();
+    };
+    let centre = |ui: &mut zgx::widgets::Ui, id: &str| {
+        ui.prepare_frame();
+        let node = view.find(id).unwrap_or_else(|| panic!("missing {id}"));
+        let bounds = ui.scene.borrow().visible_bounds(node).unwrap_or_else(|| panic!("{id} is hidden"));
+        (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.)
+    };
+    for elsewhere in ["view-picker", "slot-area", "status-notices"] {
+        let (x, y) = centre(ui, "layout-menu");
+        tap(ui, x, y);
+        assert!(view.find("layout-split-right").is_some(), "the Layout button opens the menu");
+        let (x, y) = match elsewhere {
+            "view-picker" => centre(ui, "view-picker"),
+            "status-notices" => centre(ui, "status-notices"),
+            _ => (x + 500., y + 300.),
+        };
+        tap(ui, x, y);
+        assert!(view.find("layout-split-right").is_none() && view.find("new-view").is_none(), "a press on {elsewhere} closes the menu");
+    }
+    let (x, y) = centre(ui, "layout-menu");
+    tap(ui, x, y);
+    tap(ui, x, y);
+    assert!(view.find("layout-split-right").is_none(), "a second press on the button closes the menu");
     press(ui, Key::ArrowRight, alt_primary);
     {
         let layout = app.shell.borrow().as_ref().expect("shell attached").layout();
