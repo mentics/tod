@@ -3995,6 +3995,28 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     tap(ui, x, y);
     tap(ui, x, y);
     assert!(view.find("layout-split-right").is_none(), "a second press on the button closes the menu");
+    // The new slot's picker is driven by the keys.
+    {
+        let shell = app.shell.borrow().clone().expect("shell attached");
+        let before = shell.layout();
+        shell.change(|layout| {
+            layout.split(shell::layout::Axis::Horizontal);
+            true
+        });
+        ui.prepare_frame();
+        let slot = shell.layout().focus();
+        press(ui, Key::ArrowDown, ordinary);
+        press(ui, Key::ArrowUp, ordinary);
+        press(ui, Key::ArrowDown, ordinary);
+        press(ui, Key::Enter, ordinary);
+        ui.prepare_frame();
+        assert!(shell.layout().panel(slot).is_some(), "Enter shows the highlighted panel");
+        shell.change(move |layout| {
+            *layout = before;
+            true
+        });
+        ui.prepare_frame();
+    }
     press(ui, Key::ArrowRight, alt_primary);
     {
         let layout = app.shell.borrow().as_ref().expect("shell attached").layout();
