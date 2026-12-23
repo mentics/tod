@@ -317,9 +317,13 @@ pub struct NavigateHook {
 /// `Menu::Runner` is open; `key` gets every key meanwhile.
 #[derive(Clone)]
 pub struct RunnerHook {
-    pub view: Rc<dyn Fn(Option<zgx::scene::Rect>) -> View>,
+    pub view: Rc<dyn Fn(Option<zgx::scene::Rect>, MenuSurface) -> View>,
     pub key: Rc<dyn Fn(&Key)>,
 }
+
+/// The open menu's own box, set when it is drawn: a press anywhere else
+/// closes the menu (`Shell::dismiss_menu`).
+pub type MenuSurface = Rc<std::cell::Cell<Option<zgx::scene::NodeId>>>;
 
 /// What a slot holds that the shell can show: its panel and the body view.
 pub struct Hosted {
@@ -378,6 +382,7 @@ pub struct Shell {
     /// The saved collections a source can be, as (id, name).
     navigate: Rc<std::cell::RefCell<Option<NavigateHook>>>,
     runner: Rc<std::cell::RefCell<Option<RunnerHook>>>,
+    menu_surface: MenuSurface,
     collections: Rc<std::cell::RefCell<Option<Rc<dyn Fn() -> Vec<(String, String)>>>>>,
     /// The Shepherd's one source, kept with its state rather than the view:
     /// read it, and change it.
@@ -459,6 +464,7 @@ impl Shell {
             notices: Default::default(),
             navigate: Default::default(),
             runner: Default::default(),
+            menu_surface: Default::default(),
             collections: Default::default(),
             shepherd_source: Default::default(),
             themes: themes.clone(),
@@ -737,10 +743,6 @@ impl Shell {
     }
 
     pub fn focus(&self, slot: SlotId) {
-        // Set Panel is about the focused slot: it closes when focus leaves it.
-        if self.layout().focus() != slot && self.state.with_untracked(|state| matches!(state.menu, Some(Menu::SetPanel | Menu::OpenCollection))) {
-            self.close_menu();
-        }
         // Focus is part of the saved layout but not an undoable step.
         self.state.update(|state| {
             let mut layout = state.views.layout().clone();
@@ -1866,6 +1868,30 @@ impl Shell {
         self.state.update(|state| state.menu = None);
     }
 
+    /// A press at `target`: outside the open menu, it closes the menu and goes
+    /// no further, so what opened the menu does not reopen it. True when it
+    /// did. The questions (an unsaved collection, an undo conflict) are dialogs,
+    /// not menus, and wait for their answer.
+    fn dismiss_menu(&self, root: &NodeHandle, target: zgx::scene::NodeId) -> bool {
+        let menu = self.state.with_untracked(|state| state.menu);
+        if matches!(menu, None | Some(Menu::Unsaved | Menu::UndoConflict)) {
+            return false;
+        }
+        let (Some(surface), Some(scene)) = (self.menu_surface.get(), root.scene()) else { return false };
+        {
+            let scene = scene.borrow();
+            let mut node = Some(target);
+            while let Some(id) = node {
+                if id == surface {
+                    return false;
+                }
+                node = scene.parent(id);
+            }
+        }
+        self.close_menu();
+        true
+    }
+
     pub fn switch_view(&self, index: usize) {
         // Leaving a view closes its panels: an `<unsaved>` collection asks first.
         let slots: Vec<SlotId> = self.layout().slots().collect();
@@ -2513,6 +2539,7 @@ impl Shell {
                 // A key the shell handled is the shell's until released: its
                 // release never reaches a panel (which may act on a release).
                 match &event.event {
+                    InputEvent::PointerDown { .. } if root.borrow().as_ref().is_some_and(|root| shell.dismiss_menu(root, event.target)) => {}
                     // A text box, and a surface with its own undo (the workflow graph), keep ⌘Z.
                     InputEvent::KeyDown { key: Key::Character(c), modifiers, .. }
                         if modifiers.primary_shortcut()
@@ -3442,7 +3469,7 @@ impl Shell {
                 Menu::Runner => {
                     let hook = shell.runner.borrow().clone()?;
                     let area = shell.area.borrow().as_ref().map(|area| area.with_untracked(|area| *area));
-                    return Some((hook.view)(area));
+                    return Some((hook.view)(area, shell.menu_surface.clone()));
                 }
                 Menu::Unsaved => return Some(shell.unsaved_dialog()),
                 Menu::UndoConflict => return Some(shell.conflict_dialog()),
@@ -3553,7 +3580,13 @@ impl Shell {
                 .border_color(rgba(t.border_strong))
                 .bg(rgba(t.menu))
                 .max_h_percent(90.)
-                .on_mount(move |node| node.retain(follow))
+                .on_mount({
+                    let surface = shell.menu_surface.clone();
+                    move |node| {
+                        surface.set(Some(node.node()));
+                        node.retain(follow);
+                    }
+                })
                 .child(body);
             // The source menu opens under its slot's title, at the left.
             if let Menu::Source(slot) = menu

@@ -21,7 +21,7 @@ use tod_core::runner_operator::Verb;
 use uuid::Uuid;
 use zgx::{
     compose::prelude::*,
-    input::{EventPhase, InputEvent, Key, PointerButton},
+    input::{InputEvent, Key, PointerButton},
     reactive::Signal,
     theme::tok,
 };
@@ -501,8 +501,8 @@ impl Shared {
     }
 
     /// The popup, over the window's slots (`area`, in the window).
-    pub fn view(&self, area: Option<zgx::scene::Rect>) -> View {
-        let (outside, shared, read) = (self.clone(), self.clone(), self.popup.clone());
+    pub fn view(&self, area: Option<zgx::scene::Rect>, surface: crate::shell::view::MenuSurface) -> View {
+        let (shared, read) = (self.clone(), self.popup.clone());
         overlay()
             // A press here leaves focus where it is: a row that had it and went
             // would hand it to the inspector's last control, scrolling there.
@@ -512,17 +512,12 @@ impl Shared {
             .left(0.)
             .right(0.)
             .bottom(0.)
-            .child(div().id("runner-outside").absolute().top(0.).left(0.).right(0.).bottom(0.).on_event(move |event| {
-                if event.phase != EventPhase::Capture && matches!(event.event, InputEvent::PointerDown { .. }) {
-                    outside.close();
-                    event.prevent_default();
-                }
-            }))
             .child(switch_or_none(
                 move || read.with(|popup| popup.as_ref().map(|p| (p.node, p.page.clone(), p.at))),
                 move |shown, _| {
                     let (node, page, at) = shown?;
-                    Some(shared.panel(node, &page, at, area))
+                    let surface = surface.clone();
+                    Some(shared.panel(node, &page, at, area).on_mount(move |node| surface.set(Some(node.node()))))
                 },
             ))
     }
