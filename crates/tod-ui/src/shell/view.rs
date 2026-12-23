@@ -15,7 +15,7 @@ use crate::{
 };
 use std::{path::PathBuf, rc::Rc, time::Duration};
 use zgx::{
-    compose::{Tooltip, View, button, column, div, keyed, overlay, prelude::*, row, switch, switch_or_none, text},
+    compose::{NodeHandle, Tooltip, View, button, column, div, keyed, overlay, prelude::*, row, switch, switch_or_none, text},
     input::{EventContext, EventPhase, InputEvent, Key, Modifiers},
     cursor::Cursor,
     layout::Length,
@@ -2438,6 +2438,9 @@ impl Shell {
         let held: Rc<std::cell::RefCell<Vec<Key>>> = Default::default();
         let shell = self.clone();
         let bounds = self.area.clone();
+        // The window's root, for asking what kind of node a key is typed in.
+        let root: Rc<std::cell::RefCell<Option<NodeHandle>>> = Default::default();
+        let mounted = root.clone();
         let mut area = overlay().grow().min_w(0.).min_h(0.).relative().on_mount(move |node| {
             *bounds.borrow_mut() = node.observe_bounds();
         });
@@ -2466,6 +2469,7 @@ impl Shell {
             .child(self.toast_view());
         column()
             .takes_unfocused_keys()
+            .on_mount(move |node| *mounted.borrow_mut() = Some(node))
             .w_full()
             .h_full()
             .reactive_style({
@@ -2483,9 +2487,12 @@ impl Shell {
                 // A key the shell handled is the shell's until released: its
                 // release never reaches a panel (which may act on a release).
                 match &event.event {
-                    // A surface with its own undo (the workflow graph) keeps ⌘Z.
+                    // A text box, and a surface with its own undo (the workflow graph), keep ⌘Z.
                     InputEvent::KeyDown { key: Key::Character(c), modifiers, .. }
-                        if modifiers.primary_shortcut() && (c.eq_ignore_ascii_case("z") || c.eq_ignore_ascii_case("y")) && crate::undo_scope::owns(event.target) =>
+                        if modifiers.primary_shortcut()
+                            && (c.eq_ignore_ascii_case("z") || c.eq_ignore_ascii_case("y"))
+                            && (crate::undo_scope::owns(event.target)
+                                || root.borrow().as_ref().is_some_and(|root| crate::text_box::is_text(root, event.target))) =>
                     {
                         return;
                     }

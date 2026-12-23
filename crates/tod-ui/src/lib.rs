@@ -4670,6 +4670,17 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
         assert!(shell.key(&Key::Enter, mods), "Enter picks the highlighted entry");
         ui.prepare_frame();
         assert!(view.find("view-name").is_some(), "New View… asks for a name");
+        // ⌘Z in a text box takes back the typing there, never a window step.
+        let name = view.find("view-name").unwrap();
+        ui.input.focus(&ui.scene, Some(name));
+        let text = |ui: &zgx::widgets::Ui| ui.editor(name).unwrap().value().get();
+        let (was, layout) = (text(ui), shell.layout());
+        ui.dispatch(InputEvent::Text("Typed".into()));
+        ui.prepare_frame();
+        assert_ne!(text(ui), was);
+        press(ui, Key::Character("z".into()), primary);
+        assert_eq!(text(ui), was, "the text box undid its own edit");
+        assert_eq!(shell.layout(), layout, "and the window undid nothing");
         assert!(shell.key(&Key::Escape, mods), "Escape cancels naming");
         ui.prepare_frame();
         assert!(view.find("view-name").is_none());

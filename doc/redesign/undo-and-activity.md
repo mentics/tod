@@ -4,7 +4,7 @@ One record of actions drives undo, redo, and the activity trail. Everything is s
 
 ## REQ-UNDO-01 · Undo and redo every action
 
-⌘Z undoes the latest action and ⌘⇧Z redoes it, from anywhere in the window. Both name what they did ("Undid: Removed slot · Inspector"). A new action ends the redo chain.
+⌘Z undoes the latest action and ⌘⇧Z redoes it, from anywhere in the window. In a text box they undo and redo only that box's edits, even when it has none left. Both name what they did ("Undid: Removed slot · Inspector"). A new action ends the redo chain.
 
 | Kind | Examples |
 |---|---|

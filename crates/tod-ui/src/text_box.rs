@@ -44,6 +44,15 @@ fn window(is: impl Fn(&Ui) -> bool) -> Option<(Ui, ViewHandle)> {
     })
 }
 
+/// Whether `node`, in the window of `within`, is a text box, which keeps the
+/// keys that edit it (undo and redo) from the window.
+pub(crate) fn is_text(within: &NodeHandle, node: NodeId) -> bool {
+    within
+        .scene()
+        .and_then(|scene| window(|ui| Rc::ptr_eq(&ui.scene, &scene)))
+        .is_some_and(|(ui, _)| ui.is_editor(node))
+}
+
 /// A number kept with a text area: a Rust view's, or one the chat shares.
 #[derive(Clone)]
 pub(crate) enum Number {

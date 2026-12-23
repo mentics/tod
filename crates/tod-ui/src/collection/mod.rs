@@ -6440,6 +6440,8 @@ fn smoke_manage(ui: &mut zgx::widgets::Ui, collection: &Collection, view: &ViewH
     collection.move_member(false);
     assert_eq!(order(&collection), before, "Move down puts it back");
     if recorded {
+        // Out of the add field, which keeps ⌘Z for its own typing.
+        ui.input.focus(&ui.scene, None);
         undo(ui);
         assert_ne!(order(&collection), before, "⌘Z undoes a move");
         undo(ui);
