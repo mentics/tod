@@ -290,6 +290,8 @@ pub struct State {
     pub settings: bool,
     /// The highlighted entry of a menu driven by the keyboard.
     pub menu_index: usize,
+    /// The highlighted row of an empty slot's picker, and which slot's.
+    pub slot_pick: (SlotId, usize),
     /// The item the Navigate to menu is about.
     pub navigate: String,
     /// A brief notice that takes no focus; empty when none.
@@ -472,6 +474,7 @@ impl Shell {
                 appearance_path,
                 settings: false,
                 menu_index: 0,
+                slot_pick: Default::default(),
                 navigate: String::new(),
                 toast: String::new(),
                 recording: None,
@@ -1824,6 +1827,40 @@ impl Shell {
         true
     }
 
+    /// Whether `slot` shows the picker: no panel, or one this window has none of.
+    fn slot_is_empty(&self, layout: &Layout, slot: SlotId) -> bool {
+        layout.panel(slot).is_none_or(|panel| !self.available.iter().any(|(held, _)| held.kind_name() == panel.kind_name()))
+    }
+
+    /// Keys of the focused empty slot's picker: arrows move, Enter picks.
+    fn slot_pick_key(&self, key: &Key) -> bool {
+        if !matches!(key, Key::ArrowDown | Key::ArrowUp | Key::Enter) {
+            return false;
+        }
+        let pick = self.state.with_untracked(|state| {
+            let layout = state.views.layout();
+            let focus = layout.focus();
+            let shown = state.menu.is_none() && !state.settings && layout.float().is_none() && self.slot_is_empty(layout, focus);
+            shown.then(|| (focus, if state.slot_pick.0 == focus { state.slot_pick.1 } else { 0 }))
+        });
+        let Some((slot, index)) = pick else { return false };
+        let entries = self.entries(Menu::SetPanel);
+        if entries.is_empty() {
+            return false;
+        }
+        let index = index.min(entries.len() - 1);
+        match key {
+            Key::ArrowDown => {
+                self.state.update(|s| s.slot_pick = (slot, (index + 1) % entries.len()));
+            }
+            Key::ArrowUp => {
+                self.state.update(|s| s.slot_pick = (slot, (index + entries.len() - 1) % entries.len()));
+            }
+            _ => (entries[index].run)(self),
+        }
+        true
+    }
+
     /// Enter in the view-name field: make the copy or rename the view.
     fn commit_name(&self, rename: bool) {
         let name = self.name_text.with_untracked(|n| n.clone());
@@ -2367,6 +2404,9 @@ impl Shell {
             })
             && self.menu_key(key)
         {
+            return true;
+        }
+        if !primary && !modifiers.alt && !modifiers.shift && self.slot_pick_key(key) {
             return true;
         }
         let arrow = match key {
@@ -3208,10 +3248,10 @@ impl Shell {
         })
     }
 
-    /// Empty slots show their title bar and a way to set the panel.
+    /// Empty slots show the Set panel picker: the pointer or ↑ ↓ and Enter.
     fn empty_slots(&self) -> View {
         let shell = self.clone();
-        let available = self.available.clone();
+        let read = self.clone();
         switch(
             {
                 let state = self.state.clone();
@@ -3220,38 +3260,55 @@ impl Shell {
                         let layout = s.views.layout();
                         let slots = layout
                             .slots()
-                            .filter(|slot| {
-                                layout.panel(*slot).is_none_or(|panel| !available.iter().any(|(held, _)| held.kind_name() == panel.kind_name()))
-                            })
+                            .filter(|slot| read.slot_is_empty(layout, *slot))
                             .map(|slot| (slot, layout.rects()[&slot].into_key()))
                             .collect::<Vec<_>>();
                         (slots, s.appearance.theme)
                     })
                 }
             },
-            move |(slots, _), _| {
+            move |(slots, _), cx| {
                 let t = theme::theme();
+                let runtime = cx.runtime();
                 let mut out = div().absolute().top(0.).left(0.).right(0.).bottom(0.).pointer_events(false);
                 for (slot, key) in slots {
-                    let shell = shell.clone();
-                    let pick = shell.available.clone();
-                    let mut list = column().gap(4.).p(12.).child(
-                        text("Empty slot")
-                            .text_size(theme::TEXT_SM)
-                            .text_color(rgba(t.text_tertiary)),
+                    let mut list = column().gap(2.).p(8.).w_full().child(
+                        text("Choose a panel").px(8.).py(4.).text_size(theme::TEXT_SM).text_color(rgba(t.text_tertiary)),
                     );
-                    for (panel, label) in pick.iter().cloned() {
-                        let shell = shell.clone();
-                        list = list.child(
-                            menu_item(format!("Show {label}")).id(format!("slot-{slot}-set-{label}")).on_click(move || {
-                                let panel = panel.clone();
-                                shell.change(move |layout| {
-                                    layout.set_focus(slot);
-                                    layout.set_panel(slot, Some(panel))
+                    let in_view = InView::default();
+                    for (i, entry) in shell.entries(Menu::SetPanel).into_iter().enumerate() {
+                        let id = format!("slot-{slot}-{}", entry.id.replacen("set-panel-", "set-", 1));
+                        let (pick, run, shown, mounted) = (shell.clone(), entry.run.clone(), in_view.clone(), id.clone());
+                        let seen = shell.state.clone();
+                        let item = menu_item(entry.label)
+                            .id(id)
+                            .on_mount(move |node| shown.mounted(&mounted, node))
+                            .on_click(move || {
+                                pick.focus(slot);
+                                run(&pick);
+                            })
+                            // The cursor shows only where the keys go.
+                            .reactive_style(move || {
+                                let here = seen.with(|s| {
+                                    s.views.layout().focus() == slot && i == if s.slot_pick.0 == slot { s.slot_pick.1 } else { 0 }
                                 });
-                            }),
-                        );
+                                if here { Styles::new().bg(rgba(theme::theme().hover)) } else { Styles::new() }
+                            });
+                        if entry.divided {
+                            list = list.child(div().w_full().h(1.).my(4.).bg(rgba(t.border)));
+                        }
+                        list = list.child(item);
                     }
+                    // The highlighted row stays in view as the keys move it.
+                    let (follower, seen) = (shell.clone(), shell.state.clone());
+                    let follow = runtime.effect(move || {
+                        let (of, index) = seen.with(|s| s.slot_pick);
+                        if of == slot
+                            && let Some(entry) = follower.entries(Menu::SetPanel).get(index)
+                        {
+                            in_view.show(&format!("slot-{slot}-{}", entry.id.replacen("set-panel-", "set-", 1)));
+                        }
+                    });
                     let (click, focus) = (shell.clone(), shell.state.clone());
                     out = out.child(
                         column()
@@ -3273,7 +3330,8 @@ impl Shell {
                                     click.focus(slot);
                                 }
                             })
-                            .child(list),
+                            .on_mount(move |node| node.retain(follow))
+                            .child(fitted(runtime.signal(0.), runtime.signal(0.), list)),
                     );
                 }
                 out
@@ -3893,10 +3951,10 @@ fn key_groups(panel: Option<&Panel>) -> View {
             );
         }
     };
-    if let Some(panel) = panel
-        && !panel.keys().is_empty()
-    {
-        group(panel.kind_name(), panel.keys());
+    match panel {
+        Some(panel) if !panel.keys().is_empty() => group(panel.kind_name(), panel.keys()),
+        Some(_) => {}
+        None => group("Empty slot", &[("↑ ↓", "Choose a panel"), ("↵", "Show it in this slot")]),
     }
     group("Slots", SLOT_KEYS);
     group("Anywhere", ANYWHERE_KEYS);
