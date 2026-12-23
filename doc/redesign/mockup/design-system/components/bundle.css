@@ -131,7 +131,7 @@ button.zw-navto:hover { background: var(--selected); }
 .zw-slot-head .cfg:hover { background: var(--hover); }
 .zw-slot-head .sp { flex: 1; }
 /* panel kind: a full-height inverted tab at the title bar's left edge, not an inline icon */
-.zw-kind { align-self: stretch; flex: none; width: 26px; margin-right: 0; display: inline-flex; align-items: center; justify-content: center; background: var(--border-strong); color: var(--text-primary); }
+.zw-kind { border: 0; padding: 0; cursor: default; align-self: stretch; flex: none; width: 26px; margin-right: 0; display: inline-flex; align-items: center; justify-content: center; background: var(--border-strong); color: var(--text-primary); }
 .zw-slot.focused > .zw-slot-head .zw-kind { background: var(--focus-edge); color: var(--window); }
 .zw.blurred .zw-slot.focused > .zw-slot-head .zw-kind { background: var(--border-strong); color: var(--text-primary); }
 .zw-kind + .cfg { margin-left: -6px; padding-left: 6px; }

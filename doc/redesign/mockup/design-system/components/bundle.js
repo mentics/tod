@@ -451,7 +451,8 @@
   }
   /* slot title bar: the panel kind as an icon (named on hover), then the title of what it shows */
   var KIND = { shepherd: ['shepherd', 'Shepherd'], blockers: ['unblock', 'Resolve blockers'], collection: ['coll', 'Collection'], inspector: ['inspect', 'Inspector'], conversation: ['chat', 'Conversation'], keys: ['keyboard', 'Keys'], activity: ['history', 'Activity'], log: ['list', 'Log'], incidents: ['alert', 'Incidents'], empty: ['split', 'Empty slot'], settings: ['gear', 'Settings'], lifecycle: ['flow', 'Lifecycle'] };
-  function slotKind(k) { var x = KIND[k]; return '<span class="zw-kind" role="img" aria-label="' + x[1] + '" title="' + x[1] + '">' + icon(x[0]) + '</span>'; }
+  function slotKind(k) { var x = KIND[k]; if (k === 'keys' || k === 'settings' || k === 'lifecycle') return '<span class="zw-kind" role="img" aria-label="' + x[1] + '" title="' + x[1] + '">' + icon(x[0]) + '</span>';
+    return '<button type="button" class="zw-kind" data-act="slotpanel" aria-label="' + x[1] + ': set panel" title="Set panel  ⌘P">' + icon(x[0]) + '</button>'; }
   function slotTitle(k, t) { return slotKind(k) + '<span class="t" title="' + esc(t) + '">' + esc(t) + '</span>'; }
   /* GraphView: the one component for every graph. It owns layout, edge routing, pan, zoom, minimap.
      nodes {id,label,sub?,kind?:'gate',col?,row?,here?}; edges {from,to,label?,back?}; without col/row it lays out in layers. */
@@ -865,7 +866,7 @@
     function reset() {
       S = { setSel: 0,
         items: seed(), surface: opts.surface === 'settings' || opts.surface === 'lifecycle' ? 'settings' : 'view', page: opts.surface === 'lifecycle' ? 'flow' : 'appearance', sf: 0, focus: 's1', configName: 'Design work', chips: clone(CONFIGS['Design work']), configs: clone(CONFIGS),
-        views: starterViews(), viewName: 'Workbench', tree: starterViews()['Workbench'], hist: [], pos: 0, base: null, histId: null, incGone: {}, report: null, log: { level: 'All', source: 'All', q: '', cur: null, seen: false }, float: null, pst: {}, bound: { collection: 's1', conversation: 's3' }, active: { collection: 's1', inspector: 's2', conversation: 's3' }, pickI: 0,
+        views: starterViews(), viewName: 'Workbench', tree: starterViews()['Workbench'], hist: [], pos: 0, base: null, histId: null, incGone: {}, report: null, log: { level: 'All', source: 'All', q: '', cur: null, seen: false }, float: null, pst: {}, bound: { collection: 's1', conversation: 's3' }, active: { collection: 's1', inspector: 's2', conversation: 's3' },
         cursor: 'WORK-QUERY-PROTOTYPE', marks: {}, anchor: null, collapsed: {}, stripOpen: false, chipSel: 0, chipEdit: null, sugI: 0,
         inspect: 'WORK-QUERY-PROTOTYPE', chatTarget: 'WORK-QUERY-PROTOTYPE', sel: {}, nav: {}, sessionsOpen: false, model: 0, draft: {},
         unseen: { 'WORK-WEBHOOK': true },
@@ -917,7 +918,7 @@
     function forget(id) { delete S.pst[id]; delete S.sel[id]; delete S.nav[id]; Object.keys(S.bound).forEach(function (k) { if (S.bound[k] === id) S.bound[k] = null; }); }
     function setFocus(id) {
       if (!slotOf(id)) return;
-      if (S.float && id !== 'float') { forget('float'); S.float = null; bindActive(); } /* a peek closes when focus leaves it (visual-language.md: peek, then dock) */ if (S.focus !== id) { S.chipEdit = null; if (kindOf(S.focus) !== 'keys') S.prev = S.focus; S.pickI = 0; }
+      if (S.float && id !== 'float') { forget('float'); S.float = null; bindActive(); } /* a peek closes when focus leaves it (visual-language.md: peek, then dock) */ if (S.focus !== id) { S.chipEdit = null; if (kindOf(S.focus) !== 'keys') S.prev = S.focus; }
       S.focus = id; var k = kindOf(id); if (k !== 'empty') S.active[k] = id; bind(id);
     }
     function focusView() { if (!slotOf(S.focus)) S.focus = leaves(S.tree)[0].id; setFocus(S.focus); }
@@ -1366,7 +1367,7 @@
     function mapSlot(n, id, f) { return n.axis ? { axis: n.axis, ratio: n.ratio, a: mapSlot(n.a, id, f), b: mapSlot(n.b, id, f) } : n.id === id ? f(n) : n; }
     function without(n, id) { if (!n.axis) return n.id === id ? null : n; var a = without(n.a, id), b = without(n.b, id); return !a ? b : !b ? a : { axis: n.axis, ratio: n.ratio, a: a, b: b }; }
     function target() { if (S.focus === 'float') closeFloat(); return S.focus; }
-    function splitSlot(axis) { var t = target(), id = 'n' + nextSlot++; hint = 'Split ' + slotName(t) + (axis === 'h' ? ' to the right' : ' below'); S.tree = mapSlot(S.tree, t, function (n) { return { axis: axis, ratio: 0.5, a: n, b: { id: id, panel: null } }; }); setFocus(id); }
+    function splitSlot(axis) { var t = target(), id = 'n' + nextSlot++; hint = 'Split ' + slotName(t) + (axis === 'h' ? ' to the right' : ' below'); S.tree = mapSlot(S.tree, t, function (n) { return { axis: axis, ratio: 0.5, a: n, b: { id: id, panel: null } }; }); setFocus(id); openPalette('', 'panel'); }
     function removeSlot(id) {
       id = id || target(); if (leaves(S.tree).length < 2) { toast('A window needs at least one slot'); return; }
       var next = ['left', 'right', 'up', 'down'].map(function (d) { return neighbor(id, d); }).filter(Boolean)[0]; hint = 'Removed slot · ' + slotName(id);
@@ -1514,9 +1515,8 @@
       if (S.report && !S.report.saved) el.querySelector('#zw-report-what').focus(); else el.focus();
     }
     function renderEmptySlot(s) {
-      var F = S.focus === s.id;
-      return slotOpen(s) + '<div class="zw-slot-head">' + slotTitle('empty', 'Empty slot') + '<span class="sp"></span>' + (leaves(S.tree).length > 1 ? Button({ icon: 'x', variant: 'ghost', size: 'sm icon', act: 'slotremove', arg: s.id, title: 'Remove slot' }) : '') + '</div><div class="zw-slot-body" style="gap:2px"><div class="z-label" style="padding:4px 8px">Choose a panel</div>' +
-        panelChoices().map(function (c, i) { return '<div class="z-row' + (F && i === S.pickI ? ' cur' : '') + '" data-act="setpanel" data-arg="' + i + '">' + icon(c.icon, 'z-ter') + '<span class="ttl">' + esc(c.label) + '</span><span class="z-ter z-sm">' + esc(c.sub) + '</span></div>'; }).join('') + '</div></div>';
+      return slotOpen(s) + '<div class="zw-slot-head">' + slotTitle('empty', 'Empty slot') + '<span class="sp"></span>' + (leaves(S.tree).length > 1 ? Button({ icon: 'x', variant: 'ghost', size: 'sm icon', act: 'slotremove', arg: s.id, title: 'Remove slot' }) : '') + '</div><div class="zw-slot-body" style="gap:4px;align-items:flex-start;padding:12px"><div class="z-label">Empty slot</div>' +
+        Button({ label: 'Set panel…  ⌘P', size: 'sm', act: 'slotpanel' }) + '</div></div>';
     }
     var MODELS = ['Claude Opus 5.5', 'Claude Sonnet 5.5', 'Codex'];
     var byId = function (id) { for (var i = 0; i < S.items.length; i++) if (S.items[i].id === id) return S.items[i]; return null; };
@@ -2627,7 +2627,7 @@
         sec('Anywhere', [['Esc', 'Close settings']].concat(anywhere)); return { title: 'Settings · ' + st, groups: g };
       }
       if (fs === 'float') anywhere = [['Esc', 'Close the floating panel']].concat(anywhere);
-      if (K === 'empty') { sec('Empty slot', [['↑ ↓', 'Choose a panel'], ['↵', 'Show it in this slot']]); sec('Slots', slotKeys); sec('Anywhere', anywhere); return { title: 'Empty slot', groups: g }; }
+      if (K === 'empty') { sec('Empty slot', [['↵', 'Choose a panel']]); sec('Slots', slotKeys); sec('Anywhere', anywhere); return { title: 'Empty slot', groups: g }; }
       if (K === 'log') { sec('Log', [['↑ ↓', 'Move'], ['⇧↑ ⇧↓', 'Mark a range'], ['⌘C', 'Copy what is marked'], ['/', 'Search'], ['L  S', 'Next level, next source']]); sec('Slots', slotKeys); sec('Anywhere', anywhere); return { title: 'Log', groups: g }; }
       if (K === 'activity') { var ah = S.hist.filter(function (h) { return h.id === S.histId; })[0]; sec('Activity', [ah ? ['↑ ↓', 'Move'] : null, ah && !ah.out ? ['↵', S.hist.indexOf(ah) >= S.pos ? 'Redo to here' : 'Undo to here'] : null]); sec('Slots', slotKeys); sec('Anywhere', anywhere); return { title: 'Activity', groups: g }; }
       if (K === 'shepherd' || K === 'blockers') { opsHelp(K, slotOf(fs), sec); sec('Slots', slotKeys); sec('Anywhere', anywhere); return { title: KIND[K][1], groups: g }; }
@@ -2793,7 +2793,7 @@
         case 'view': S.menu = null; openView(arg); break;
         case 'viewcmd': S.menu = null; viewCommands()[+arg][1](); break;
         case 'layoutcmd': S.menu = null; layoutCommands()[+arg][2](); break;
-        case 'setpanel': var pc = panelChoices()[+arg]; setPanel(pc.kind, pc.config); break;
+        case 'slotpanel': openPalette('', 'panel'); return;
         case 'slotremove': removeSlot(arg); break;
         case 'floatclose': closeFloat(); break;
         case 'floatdock': dockFloat(); break;
@@ -3024,8 +3024,7 @@
       if (k === '?') { S.help = true; render(); return; }
       var fk = kindOf(S.focus);
       if (fk === 'empty') {
-        if (k === 'ArrowDown' || k === 'ArrowUp') { e.preventDefault(); S.pickI = Math.max(0, Math.min(panelChoices().length - 1, S.pickI + (k === 'ArrowDown' ? 1 : -1))); render(); }
-        else if (k === 'Enter') { e.preventDefault(); var pk = panelChoices()[S.pickI]; setPanel(pk.kind, pk.config); render(); if (!S.chipEdit) el.focus(); }
+        if (k === 'Enter') { e.preventDefault(); openPalette('', 'panel'); }
         return;
       }
       if (fk === 'log' && !mod) {
