@@ -892,9 +892,9 @@
       };
     }
     function leaves(n) { return n.axis ? leaves(n.a).concat(leaves(n.b)) : [n]; }
-    function slotOf(id) { if (S.float && id === 'float') return S.float; return leaves(S.tree).filter(function (x) { return x.id === id; })[0] || null; }
+    function slotOf(id) { if (S.float && id === 'float') return S.float; if (S.logWin && id === 'logwin') return S.logWin; return leaves(S.tree).filter(function (x) { return x.id === id; })[0] || null; }
     function kindOf(id) { var s = slotOf(id); return s ? (s.panel ? s.panel.kind : 'empty') : null; }
-    function allSlots() { return leaves(S.tree).concat(S.float ? [S.float] : []); }
+    function allSlots() { return leaves(S.tree).concat(S.float ? [S.float] : [], S.logWin ? [S.logWin] : []); }
     function hasKeys() { return leaves(S.tree).some(function (x) { return x.panel && x.panel.kind === 'keys'; }); }
     /* each collection and conversation slot keeps its own cursor, marks, draft target…; the bound one's live on S */
     var OWN = { collection: ['configName', 'chips', 'cursor', 'marks', 'anchor', 'collapsed', 'stripOpen', 'stripFocus', 'chipSel', 'chipEdit', 'sugI'], conversation: ['chatTarget', 'sessionsOpen'] };
@@ -939,7 +939,18 @@
       S.float = { id: 'float', panel: config ? { kind: kind, config: config } : { kind: kind }, from: from, trigger: trigger, at: 'status' }; setFocus('float');
       if (kind === 'collection') { S.configName = config; S.chips = clone(S.configs[config]); S.chipEdit = null; S.marks = {}; var r = visibleRows().filter(function (x) { return x.kind === 'item'; })[0]; if (r) S.cursor = r.id; }
       if (kind === 'blockers') blkGo(blkCur(slotOf('float')));
-      if (kind === 'log') { S.log.level = S.log.seen ? 'All' : 'Warnings'; S.log.seen = true; }
+    }
+    /* the log's own window (REQ-LOG-01): moved and resized on its own, it stays while the slots are used. A slot that shows the log is focused instead. */
+    function openLog() {
+      S.surface = 'view'; var shown = leaves(S.tree).filter(function (x) { return x.panel && x.panel.kind === 'log'; })[0];
+      if (shown) { setFocus(shown.id); return; }
+      if (!S.logWin) { S.logWin = { id: 'logwin', panel: { kind: 'log' }, from: S.focus, x: 80, y: 90, w: 720, h: 420 }; S.log.level = S.log.seen ? 'All' : 'Warnings'; }
+      S.log.seen = true; setFocus('logwin');
+    }
+    function closeLog() { var w = S.logWin; if (!w) return; forget('logwin'); S.logWin = null; if (S.active.log === 'logwin') S.active.log = null; if (S.focus === 'logwin') setFocus(slotOf(w.from) ? w.from : leaves(S.tree)[0].id); }
+    function renderLogWin() {
+      var w = S.logWin; if (!w) return '';
+      return '<div class="zw-win" style="left:' + w.x + 'px;top:' + w.y + 'px;width:' + w.w + 'px;height:' + w.h + 'px"><div class="zw-win-bar"><span class="t">Log</span>' + Button({ icon: 'x', variant: 'ghost', size: 'sm icon', act: 'logclose', title: 'Close' }) + '</div>' + renderLog(w) + '</div>';
     }
     function dockedTrigger(kind, config) { return leaves(S.tree).some(function (x) { return x.panel && x.panel.kind === kind && (!config || x.panel.config === config); }); }
     /* dock a peek: the same panel, its state kept, into the next empty slot beside the one it came from, else a new one to its right */
@@ -2527,7 +2538,7 @@
         { kind: 'cmd', name: 'Save a copy', target: S.configName || '<unsaved>', run: function () { var n = (S.configName || 'Collection') + ' copy'; S.configs[n] = clone(S.chips); S.configName = n; toast('Saved as ' + n); } },
         { kind: 'cmd', name: 'New collection', target: 'Collection panel', run: newCollection },
         { kind: 'cmd', name: 'Activity', target: 'What you did', run: function () { goKind('activity'); } },
-        { kind: 'cmd', name: 'Log', target: 'Errors, warnings and more', run: function () { S.log.seen = true; goKind('log'); } },
+        { kind: 'cmd', name: 'Log', target: 'Errors, warnings and more', run: openLog },
         { kind: 'cmd', name: 'Incidents', target: 'Failures that hold tasks', run: function () { goKind('incidents'); } },
         { kind: 'cmd', name: 'Report a problem…', target: 'Saves a file to share', run: function () { reportAct('open'); } },
         { kind: 'cmd', name: 'Show the undo conflict prompt', target: 'Demo', run: function () { showConflict('newer'); } },
@@ -2684,14 +2695,14 @@
     /* a status-bar count: a link that peeks what it counted; bold while a slot shows it */
     function statusCount(kind, config, what, label, style) {
       var docked = dockedTrigger(kind, config), arg = kind + (config ? '|' + config : '');
-      return '<span class="z-link' + (docked ? ' docked' : '') + '" data-act="peek" data-arg="' + esc(arg) + '" title="' + (docked ? 'Go to ' : 'Peek at ') + esc(what) + '"' + (style ? ' style="' + style + '"' : '') + '>' + esc(label) + '</span>';
+      return '<span class="z-link' + (docked ? ' docked' : '') + '" data-act="peek" data-arg="' + esc(arg) + '" title="' + (docked ? 'Go to ' : kind === 'log' ? 'Open ' : 'Peek at ') + esc(what) + '"' + (style ? ' style="' + style + '"' : '') + '>' + esc(label) + '</span>';
     }
     function render() {
       fixFollows(); track();
       var ae = document.activeElement, keep = ae && (ae.id === 'zw-chat-in' || ae.id === 'zw-chip-in' || ae.id === 'zw-pal' || ae.id === 'zw-set-q' || ae.id === 'zw-blk-in' || ae.id === 'zw-log-q' || /^zw-(st|int)-/.test(ae.id)) ? { id: ae.id, s: ae.selectionStart, e: ae.selectionEnd, v: ae.value } : null, oldPage = el.querySelector('.zs-page'), top = oldPage && S.setTop !== 0 ? oldPage.scrollTop : 0, oldNav = el.querySelector('.zs-navs'), navTop = oldNav ? oldNav.scrollTop : 0; S.setTop = null;
       var SC = '.zw-slot-body, .zc-log, .zb-main', skey = function (n) { var q = n.closest('[data-slot]'); return (q ? q.getAttribute('data-slot') : '') + '|' + n.className + '|' + (n.getAttribute('data-sk') || ''); }, tops = {}, still = quiet; quiet = false; el.querySelectorAll(SC).forEach(function (n) { if (n.scrollTop) tops[skey(n)] = n.scrollTop; });
       var body = '<div class="zw-body">' + (S.surface === 'settings' ? renderSettings() : renderNode(S.tree, '')) + '</div>' +
-        (S.float && S.surface === 'view' ? '<div class="zw-float' + (S.float.at ? ' at-' + S.float.at : '') + '">' + renderSlot(S.float) + '<span class="zw-float-acts">' + Button({ icon: 'dock', variant: 'ghost', size: 'sm icon', act: 'floatdock', title: 'Dock in a slot' }) + Button({ icon: 'x', variant: 'ghost', size: 'sm icon', act: 'floatclose', title: 'Close (Esc)' }) + '</span></div>' : '');
+        (S.float && S.surface === 'view' ? '<div class="zw-float' + (S.float.at ? ' at-' + S.float.at : '') + '">' + renderSlot(S.float) + '<span class="zw-float-acts">' + Button({ icon: 'dock', variant: 'ghost', size: 'sm icon', act: 'floatdock', title: 'Dock in a slot' }) + Button({ icon: 'x', variant: 'ghost', size: 'sm icon', act: 'floatclose', title: 'Close (Esc)' }) + '</span></div>' : '') + renderLogWin();
       bindActive();
       var need = S.items.filter(function (i) { return i.decision && !i.decision.answer; }).length;
       el.innerHTML = renderBar() + body +
@@ -2797,7 +2808,8 @@
         case 'slotremove': removeSlot(arg); break;
         case 'floatclose': closeFloat(); break;
         case 'floatdock': dockFloat(); break;
-        case 'peek': var pk = arg.split('|'); peek(pk[0], arg, pk[1]); break;
+        case 'logclose': closeLog(); break;
+        case 'peek': if (arg === 'log') { openLog(); break; } var pk = arg.split('|'); peek(pk[0], arg, pk[1]); break;
         case 'follow': render(); followMenu(arg); return;
         case 'navto': render(); navigateMenu(arg); return;
         case 'palette': openPalette(); return;
@@ -2930,6 +2942,15 @@
       function mv(ev) { var r = box.getBoundingClientRect(); if (moveDivider(path, h ? (ev.clientX - r.left - 3) / (r.width - 6) : (ev.clientY - r.top - 3) / (r.height - 6))) moved = true; }
       function up() { d.removeEventListener('pointermove', mv); d.removeEventListener('pointerup', up); d.removeEventListener('pointercancel', up); if (moved) hint = 'Resized slots'; render(); el.focus(); }
       d.addEventListener('pointermove', mv); d.addEventListener('pointerup', up); d.addEventListener('pointercancel', up);
+    });
+    /* the log's window: its title bar moves it, its corner resizes it */
+    el.addEventListener('pointerdown', function (e) {
+      var win = e.target.closest('.zw-win'), w = S.logWin; if (!win || !w || e.button) return;
+      var bar = e.target.closest('.zw-win-bar') && !e.target.closest('[data-act]'), x = e.clientX - w.x, y = e.clientY - w.y;
+      function mv(ev) { if (!bar) return; w.x = ev.clientX - x; w.y = Math.max(0, ev.clientY - y); win.style.left = w.x + 'px'; win.style.top = w.y + 'px'; }
+      function up() { window.removeEventListener('pointermove', mv, true); window.removeEventListener('pointerup', up, true); window.removeEventListener('pointercancel', up, true); w.w = win.offsetWidth; w.h = win.offsetHeight; }
+      if (bar) e.preventDefault();
+      window.addEventListener('pointermove', mv, true); window.addEventListener('pointerup', up, true); window.addEventListener('pointercancel', up, true);
     });
     var push = null;
     function endPush() { if (!push) return; var p = push; push = null; if (p.moved) hint = 'Resized ' + slotName(S.focus); render(); }

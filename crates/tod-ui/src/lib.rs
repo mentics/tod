@@ -2506,6 +2506,10 @@ struct Env {
     backend: Option<live::Backend>,
     /// The data root's logs, followed once for every window.
     feed: log::feed::Feed,
+    /// The log's own window, one for the whole app.
+    log_window: log::window::LogWindow,
+    /// The windows open now, the log's aside.
+    showing: std::cell::Cell<usize>,
 }
 
 /// One window's chat and content. Every window shows one of the data root's
@@ -2589,6 +2593,18 @@ fn build_window(
             },
         );
     }));
+    let (windows, opener) = (cx.windows.clone(), env.clone());
+    shell.set_log_window(Rc::new(move || opener.log_window.show(&windows, &opener.feed)));
+    // The log's window goes with the last of the others: it would keep tod
+    // running with no way back to them.
+    env.showing.set(env.showing.get() + 1);
+    let left = env.clone();
+    cx.on_closed(move || {
+        left.showing.set(left.showing.get() - 1);
+        if left.showing.get() == 0 {
+            left.log_window.close();
+        }
+    });
     Ok((app, view))
 }
 
@@ -2974,6 +2990,8 @@ fn prepare(
             #[cfg(feature = "live")]
             backend: backend.clone(),
             feed: feed.clone(),
+            log_window: Default::default(),
+            showing: Default::default(),
         });
         outcome.backend.replace(backend.clone());
         let (app, view) = match build_window(cx, &env, collection_data.as_ref(), None) {
@@ -3049,7 +3067,7 @@ fn prepare(
                 }
                 if passed && demo {
                     let shell = app.shell.borrow().clone().expect("shell attached");
-                    passed = log::smoke_test(&env.feed, &ui, &shell, &view, &app.report).await;
+                    passed = log::smoke_test(&env.feed, &env.log_window, &ui, &shell, &view).await;
                 }
                 if passed {
                     passed = second_window_smoke_test(&env, &ui, &app, &view).await;

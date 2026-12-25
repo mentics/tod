@@ -375,6 +375,8 @@ pub struct Shell {
     status: Rc<std::cell::RefCell<Option<Rc<dyn Fn() -> Vec<(String, CountTarget)>>>>>,
     /// The way into the log: new errors and warnings, or a plain "Log". Read reactively.
     log: Rc<std::cell::RefCell<Option<Rc<dyn Fn() -> (String, Tone)>>>>,
+    /// Shows the log's own window, opening it if it is closed.
+    log_window: Rc<std::cell::RefCell<Option<Rc<dyn Fn()>>>>,
     /// Scrolls the inspector that opens on an item to its links (undo of a link change).
     reveal_links: Rc<std::cell::RefCell<Option<Rc<dyn Fn(&str)>>>>,
     /// The notices the status bar counts and lists.
@@ -460,6 +462,7 @@ impl Shell {
             settings_list_node: Default::default(),
             status: Default::default(),
             log: Default::default(),
+            log_window: Default::default(),
             reveal_links: Default::default(),
             notices: Default::default(),
             navigate: Default::default(),
@@ -515,6 +518,9 @@ impl Shell {
             theme::set_theme(state.appearance.theme);
             if let Err(error) = self.themes.set(theme::zgx_name(state.appearance.theme)) {
                 state.error = format!("Could not apply the theme: {error}");
+            }
+            if let Err(error) = theme::tell_followers(state.appearance.theme) {
+                state.error = format!("Could not apply the theme to every window: {error}");
             }
             if let Some(path) = &state.appearance_path
                 && let Err(error) = state.appearance.save(path)
@@ -2266,6 +2272,24 @@ impl Shell {
         *self.log.borrow_mut() = Some(log);
     }
 
+    /// What the status bar's way into the log does while no slot shows it.
+    pub fn set_log_window(&self, open: Rc<dyn Fn()>) {
+        *self.log_window.borrow_mut() = Some(open);
+    }
+
+    /// Go to the log: the slot that shows it, else its own window (REQ-LOG-01).
+    pub fn open_log(&self) {
+        if let Some(slot) = slot_of(&self.layout(), &Panel::Log) {
+            self.focus(slot);
+            return;
+        }
+        let open = self.log_window.borrow().clone();
+        match open {
+            Some(open) => open(),
+            None => self.toast("This build cannot open another window.".into()),
+        }
+    }
+
     pub fn delete_view(&self) {
         let slots: Vec<SlotId> = self.layout().slots().collect();
         self.guarded(slots, Rc::new(|s: &Shell| s.delete_view_now()));
@@ -2668,7 +2692,7 @@ impl Shell {
                         }))
                     })
                     .child(text(label).text_size(theme::TEXT_SM).font_weight(if docked { 600 } else { 400 }))
-                    .on_click(move || open.open_count(&CountTarget::Panel(Panel::Log)))
+                    .on_click(move || open.open_log())
             },
         )
     }

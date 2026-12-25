@@ -4,6 +4,7 @@
 //! files are read by [`feed::Feed`]; the panel shows, filters and copies.
 
 pub mod feed;
+pub mod window;
 
 use crate::{
     shell::{
@@ -758,8 +759,8 @@ impl LogPanel {
 
 /// The status bar says what the daemon logged, and leads to it (part of the
 /// window's smoke test, on its scratch data root).
-pub async fn smoke_test(feed: &Feed, ui: &zgx::widgets::WeakUi, shell: &Shell, view: &zgx::compose::ViewHandle, report: &crate::report::Report) -> bool {
-    match smoke_steps(feed, ui, shell, view, report).await {
+pub async fn smoke_test(feed: &Feed, own: &window::LogWindow, ui: &zgx::widgets::WeakUi, shell: &Shell, view: &zgx::compose::ViewHandle) -> bool {
+    match smoke_steps(feed, own, ui, shell, view).await {
         Ok(()) => true,
         Err(error) => {
             eprintln!("The log panel's smoke test failed. {error}");
@@ -768,7 +769,7 @@ pub async fn smoke_test(feed: &Feed, ui: &zgx::widgets::WeakUi, shell: &Shell, v
     }
 }
 
-async fn smoke_steps(feed: &Feed, ui: &zgx::widgets::WeakUi, shell: &Shell, view: &zgx::compose::ViewHandle, report: &crate::report::Report) -> Result<(), String> {
+async fn smoke_steps(feed: &Feed, own: &window::LogWindow, ui: &zgx::widgets::WeakUi, shell: &Shell, view: &zgx::compose::ViewHandle) -> Result<(), String> {
     let place = feed.places().iter().find(|(source, _)| *source == Source::Daemon).map(|(_, place)| place.clone());
     let place = place.ok_or("the daemon has no log")?;
     std::fs::create_dir_all(place.parent().ok_or("the daemon's log has no directory")?).map_err(|error| error.to_string())?;
@@ -776,7 +777,6 @@ async fn smoke_steps(feed: &Feed, ui: &zgx::widgets::WeakUi, shell: &Shell, view
     let lines = format!("{now} ERROR tod_agentd: The smoke test broke\n{now}  INFO tod_agentd: The smoke test went on\n");
     std::fs::write(&place, lines).map_err(|error| error.to_string())?;
     let news = feed.news();
-    let click = |id: &str| crate::click_on(ui, view, id);
     let until = async |what: &str, done: &dyn Fn() -> Result<bool, String>| -> Result<(), String> {
         for _ in 0..100 {
             if done()? {
@@ -787,8 +787,14 @@ async fn smoke_steps(feed: &Feed, ui: &zgx::widgets::WeakUi, shell: &Shell, view
         Err(format!("{what} did not happen within 10 seconds"))
     };
     until("the status bar's count", &|| Ok(news.borrow().unseen == Unseen { errors: 1, warnings: 0 })).await?;
-    click("status-log")?;
-    let slot = shell.layout().float().map(|float| float.slot).ok_or("the count opened no peek")?;
+    crate::click_on(ui, view, "status-log")?;
+    until("the log's window", &|| Ok(own.shown().is_some())).await?;
+    let first = own.shown().ok_or("the log's window closed")?;
+    if shell.layout().float().is_some_and(|float| float.panel == Panel::Log) {
+        return Err("the log opened over the slots, not in a window of its own".into());
+    }
+    let (ui, view, slot) = (&first.ui, &first.view, window::SLOT);
+    let click = |id: &str| crate::click_on(ui, view, id);
     let rows = || -> Result<usize, String> {
         let ui = ui.upgrade().ok_or("the window closed")?;
         ui.prepare_frame();
@@ -798,9 +804,17 @@ async fn smoke_steps(feed: &Feed, ui: &zgx::widgets::WeakUi, shell: &Shell, view
     until("the count's clearing", &|| Ok(news.borrow().unseen == Unseen::default())).await?;
     click(&format!("s{slot}-log-level-all"))?;
     until("showing every level", &|| Ok(rows()? == 2)).await?;
-    crate::report::smoke_test(report, place.parent().ok_or("the daemon's log has no directory")?, ui, view, slot).await?;
-    shell.close_float();
-    Ok(())
+    crate::report::smoke_test(&first.report, place.parent().ok_or("the daemon's log has no directory")?, ui, view, slot).await?;
+    // Asked for again it is the same window; closed, it can be opened again.
+    shell.open_log();
+    if !own.shown().is_some_and(|now| Rc::ptr_eq(&now.window, &first.window)) {
+        return Err("asking for the log again did not keep its window".into());
+    }
+    own.close();
+    until("the log's window closing", &|| Ok(first.window.is_closed() && own.shown().is_none())).await?;
+    shell.open_log();
+    // Left open: the run ends only if it closes with the last of the other windows.
+    until("the log's window opening again", &|| Ok(own.shown().is_some())).await
 }
 
 fn level_color(level: Level) -> zgx::theme::ColorToken {

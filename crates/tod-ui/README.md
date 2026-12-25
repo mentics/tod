@@ -41,8 +41,8 @@ It touches no other data root.
 
 The app logs to `log/tod.log` in the data root (`tod_core::logging::init_app`),
 at the detail chosen in Settings or with `--log-level error|info|debug|trace` for one run.
-`--read-only` and `--smoke-test` write no log. The Log panel (`src/log/`), opened from the right
-end of the status bar, shows it with the daemon's and the command-line tools' entries.
+`--read-only` and `--smoke-test` write no log. The Log panel (`src/log/`) shows it with the daemon's and the command-line tools' entries. The right
+end of the status bar opens it in the log's own window (`src/log/window.rs`, one for the app), or goes to the slot that shows it.
 
 **Incidents** (`src/collection/incidents.rs`, over `tod_core::incident::board`): the status bar counts the open ones, last among
 the counts, and opens their panel; a parked task's inspector names its own.

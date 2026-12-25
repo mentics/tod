@@ -13,7 +13,7 @@ A count ("3 tasks need you", "2 agents working", "3 being shepherded") opens wha
 | Agents working | A collection of the running agent sessions (REQ-STATUS-02) |
 | Open incidents, while there are any | The Incidents panel (REQ-INCIDENT-01) |
 
-**Where it opens.** A count opens what it counted as a peek ([peek, then dock](visual-language.md)): the panel floats over the slots, anchored above the status bar, and takes focus. Clicking the count again, Esc, or focusing another slot closes it, and focus goes back. The peek's dock button keeps it: it moves into the next empty slot beside the one that had focus, else a new one to the right, as **Create from selection** and the inspector's **Show all** do ([collection panel](collection-panel.md)). A panel that the view already shows is focused instead of peeked, and its count is drawn bold. A collection opened this way is `<unsaved>` until the user saves it. There are no modals or separate windows for it.
+**Where it opens.** A count opens what it counted as a peek ([peek, then dock](visual-language.md)): the panel floats over the slots, anchored above the status bar, and takes focus. Clicking the count again, Esc, or focusing another slot closes it, and focus goes back. The peek's dock button keeps it: it moves into the next empty slot beside the one that had focus, else a new one to the right, as **Create from selection** and the inspector's **Show all** do ([collection panel](collection-panel.md)). A panel that the view already shows is focused instead of peeked, and its count is drawn bold. A collection opened this way is `<unsaved>` until the user saves it. There are no modals or separate windows for it; only the Log has a window of its own (REQ-LOG-01).
 
 ## REQ-STATUS-02 · Agents working
 
@@ -31,7 +31,7 @@ Every notification event of a kind that is not Off is also a **notice** listed a
 
 ## REQ-LOG-01 · See what went wrong, and what tod did
 
-The right end of the status bar is the way into the **Log**. It says what is new there since the app started or the user last looked ("2 errors, 5 warnings", red for errors, amber for warnings), else a quiet "Log". It opens the Log panel as every count opens its panel: a peek, or the slot that already shows it, drawn bold. Every window shows the same count. Showing an entry is seeing it: a Log panel on screen with nothing filtered away clears the count.
+The right end of the status bar is the way into the **Log**. It says what is new there since the app started or the user last looked ("2 errors, 5 warnings", red for errors, amber for warnings), else a quiet "Log". It opens the log in **a window of its own**, which the user moves, resizes, minimizes and closes like any other, and which stays open while they work in the slots. There is one for the whole app: clicking again, from any window, brings it to the front. It follows the theme, and closes with the last of tod's other windows. A view can still show the log in a slot (Set Panel); then the way in is drawn bold and focuses that slot instead. Every window shows the same count. Showing an entry is seeing it: a Log panel on screen with nothing filtered away clears the count.
 
 The panel lists what the app, `tod-agentd` and the command-line tools logged, newest first, as it is written. Opened on something new, it starts at **Warnings**, which includes errors.
 
@@ -43,7 +43,7 @@ It holds the last 2,000 errors and warnings and the last 3,000 other entries of 
 
 **Where it comes from** — `tod_core::logging::reader` reads `log/tod.log`, `daemon/agentd.log` and `problems/` off the UI thread ([problems](../problems.md)). The app writes `tod.log` through `tod_core::logging::init_app`, with the detail of Settings, Log detail, or `--log-level` for one run; what a window shows as an error is logged too.
 
-**Acceptance** — While the daemon logs an error, the status bar turns to "1 error" within two seconds. Click it: the error is at the top of a peek. Close the peek: the status bar says "Log".
+**Acceptance** — While the daemon logs an error, the status bar turns to "1 error" within two seconds. Click it: a separate window opens with the error at its top, and the view's slots are unchanged. Move and resize it, then click a slot: it stays. The status bar says "Log"; clicking that brings the window back to the front.
 
 **Report a problem…** in the panel's toolbar starts a report (REQ-REPORT-01).
 
