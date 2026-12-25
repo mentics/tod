@@ -268,6 +268,12 @@ button.zw-navto:hover { background: var(--selected); }
 .zw-float { position: absolute; z-index: 30; top: 56px; right: 24px; bottom: 48px; width: min(440px, calc(100% - 48px)); display: flex; border-radius: var(--radius-xl); box-shadow: var(--shadow-lg); background: var(--window); }
 .zw-float-acts { position: absolute; top: 6px; right: 8px; display: flex; gap: 2px; }
 .zw-float .zw-slot-head { padding-right: 70px; }
+/* the log's own window, drawn inside the page: the app opens a window of the system's */
+.zw-win { position: absolute; z-index: 31; display: flex; flex-direction: column; min-width: 520px; min-height: 260px; resize: both; overflow: hidden; border: 1px solid var(--border-strong); border-radius: var(--radius-xl); box-shadow: var(--shadow-lg); background: var(--window); }
+.zw-win-bar { height: 28px; flex: none; display: flex; align-items: center; padding: 0 6px 0 34px; cursor: move; user-select: none; }
+.zw-win-bar .t { flex: 1; text-align: center; font-size: 12px; font-weight: 500; color: var(--text-secondary); }
+.zw-win > .zw-slot { flex: 1; min-height: 0; }
+.zw-win .zw-slot-head { display: none; }
 /* a peek from a status-bar count rises from the bar, at its left */
 .zw-float.at-status { top: auto; right: auto; left: 16px; bottom: 30px; height: min(62%, 520px); width: min(620px, calc(100% - 32px)); }
 .zw-status .z-link.docked { font-weight: 600; }

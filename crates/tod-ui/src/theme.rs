@@ -3,7 +3,8 @@
 //! for `zgx::compose::prelude::rgba`. Views read `theme()`; nothing else holds a raw colour.
 
 use serde::{Deserialize, Serialize};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use zgx::widgets::{Ui, WeakUi};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum ThemeId {
@@ -210,6 +211,26 @@ pub static MONO: Tokens = Tokens {
 
 thread_local! {
     static ACTIVE: Cell<ThemeId> = const { Cell::new(ThemeId::Dark) };
+    /// The windows with no appearance of their own, which show the active theme.
+    static FOLLOWERS: RefCell<Vec<WeakUi>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Show the active theme in a window that has no shell, now and as it changes.
+pub fn follow(ui: &Ui) {
+    register(&ui.theme(), theme_id());
+    FOLLOWERS.with_borrow_mut(|followers| {
+        followers.retain(|ui| ui.upgrade().is_some());
+        followers.push(ui.downgrade());
+    });
+}
+
+/// Give the windows that [`follow`] the theme `id`.
+pub fn tell_followers(id: ThemeId) -> Result<(), String> {
+    let open: Vec<Ui> = FOLLOWERS.with_borrow(|followers| followers.iter().filter_map(WeakUi::upgrade).collect());
+    for ui in open {
+        ui.theme().set(zgx_name(id)).map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 pub fn set_theme(id: ThemeId) {
