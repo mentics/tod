@@ -134,10 +134,10 @@ codegen-units = 256
 
 # The zgx fork's patched dependencies; the same rev as crates/tod-ui's zgx.
 [patch.crates-io]
-wgpu-hal = { git = "https://github.com/zeronsh/zgx", rev = "b8f298b6b9d1a363adf9e21655334a6e260dc4c7" }
-winit = { git = "https://github.com/zeronsh/zgx", rev = "b8f298b6b9d1a363adf9e21655334a6e260dc4c7" }
-accesskit_macos = { git = "https://github.com/zeronsh/zgx", rev = "b8f298b6b9d1a363adf9e21655334a6e260dc4c7" }
-accesskit_consumer = { git = "https://github.com/zeronsh/zgx", rev = "b8f298b6b9d1a363adf9e21655334a6e260dc4c7" }
-accesskit_atspi_common = { git = "https://github.com/zeronsh/zgx", rev = "b8f298b6b9d1a363adf9e21655334a6e260dc4c7" }
-accesskit_unix = { git = "https://github.com/zeronsh/zgx", rev = "b8f298b6b9d1a363adf9e21655334a6e260dc4c7" }
-accesskit_windows = { git = "https://github.com/zeronsh/zgx", rev = "b8f298b6b9d1a363adf9e21655334a6e260dc4c7" }
+wgpu-hal = { git = "https://github.com/zeronsh/zgx", rev = "cf92297ca10fd1e95c048c6c5b3465b434a97cf0" }
+winit = { git = "https://github.com/zeronsh/zgx", rev = "cf92297ca10fd1e95c048c6c5b3465b434a97cf0" }
+accesskit_macos = { git = "https://github.com/zeronsh/zgx", rev = "cf92297ca10fd1e95c048c6c5b3465b434a97cf0" }
+accesskit_consumer = { git = "https://github.com/zeronsh/zgx", rev = "cf92297ca10fd1e95c048c6c5b3465b434a97cf0" }
+accesskit_atspi_common = { git = "https://github.com/zeronsh/zgx", rev = "cf92297ca10fd1e95c048c6c5b3465b434a97cf0" }
+accesskit_unix = { git = "https://github.com/zeronsh/zgx", rev = "cf92297ca10fd1e95c048c6c5b3465b434a97cf0" }
+accesskit_windows = { git = "https://github.com/zeronsh/zgx", rev = "cf92297ca10fd1e95c048c6c5b3465b434a97cf0" }

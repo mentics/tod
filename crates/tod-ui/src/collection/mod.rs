@@ -1924,58 +1924,55 @@ fn editor_view(collection: &Collection, value_start: usize) -> View {
                 mount.refresh();
             })
             .on_event(move |event| events.event(event));
-        provide(
-            zgx::compose::PopupsInWindow(cx.state(true)),
-            popover("Chip suggestions", editor.popup.clone(), input)
-                .at_caret()
-                .w(195.)
-                .p(4.)
-                .gap(2.)
-                .bg(zgx::theme::tok::POPOVER_BG)
-                .border(1.)
-                .border_color(zgx::theme::tok::BORDER_STRONG)
-                .rounded(6.)
-                .child(switch_or_none(
-                    move || {
-                        let options = options.get()?;
-                        let start = selector.get().unwrap_or(0).saturating_sub(3);
-                        Some((options.stage, options.choices, start))
-                    },
-                    move |state, _| {
-                        let (stage, choices, start) = state?;
-                        Some(
-                            column()
-                                .gap(2.)
-                                .child(
-                                    text(stage.label())
-                                        .px(6.)
-                                        .text_size(11.)
-                                        .text_color(MUTED),
-                                )
-                                .children(choices.into_iter().enumerate().skip(start).take(4).map(
-                                    |(index, choice)| {
-                                        let editor = editor.clone();
-                                        let selected = popup_choice.clone();
-                                        control(choice.label())
-                                            .id(slot.id(&format!("suggestion-{index}")))
-                                            .w_full()
-                                            .h(26.)
-                                            .focusable(false)
-                                            .focus_on_press(false)
-                                            .reactive_style(move || {
-                                                Styles::new().bg(if selected.get() == Some(index) {
-                                                    CURSOR
-                                                } else {
-                                                    CONTROL
-                                                })
+        popover("Chip suggestions", editor.popup.clone(), input)
+            .at_caret()
+            .w(195.)
+            .p(4.)
+            .gap(2.)
+            .bg(zgx::theme::tok::POPOVER_BG)
+            .border(1.)
+            .border_color(zgx::theme::tok::BORDER_STRONG)
+            .rounded(6.)
+            .child(switch_or_none(
+                move || {
+                    let options = options.get()?;
+                    let start = selector.get().unwrap_or(0).saturating_sub(3);
+                    Some((options.stage, options.choices, start))
+                },
+                move |state, _| {
+                    let (stage, choices, start) = state?;
+                    Some(
+                        column()
+                            .gap(2.)
+                            .child(
+                                text(stage.label())
+                                    .px(6.)
+                                    .text_size(11.)
+                                    .text_color(MUTED),
+                            )
+                            .children(choices.into_iter().enumerate().skip(start).take(4).map(
+                                |(index, choice)| {
+                                    let editor = editor.clone();
+                                    let selected = popup_choice.clone();
+                                    control(choice.label())
+                                        .id(slot.id(&format!("suggestion-{index}")))
+                                        .w_full()
+                                        .h(26.)
+                                        .focusable(false)
+                                        .focus_on_press(false)
+                                        .reactive_style(move || {
+                                            Styles::new().bg(if selected.get() == Some(index) {
+                                                CURSOR
+                                            } else {
+                                                CONTROL
                                             })
-                                            .on_click(move || editor.choose(&choice, stage))
-                                    },
-                                )),
-                        )
-                    },
-                )),
-        )
+                                        })
+                                        .on_click(move || editor.choose(&choice, stage))
+                                },
+                            )),
+                    )
+                },
+            ))
     })
 }
 

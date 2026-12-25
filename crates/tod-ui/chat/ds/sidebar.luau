@@ -5100,8 +5100,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 		-- (The sidebar's own foot: it never folds, the rail having none, so
 		-- it's as tall as it is from the start, a reload included.)
 		table.insert(feet, ui.column {
-			-- You: out of plugins' reach.
-			hook = false,
+			-- You.
 			w_full = true,
 			h = SLOT + PAD,
 			shrink = 0,

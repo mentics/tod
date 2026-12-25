@@ -29,6 +29,7 @@ const BOOKKEEPING: &[&str] = &[
     "agent-name",
     "api-request",
     "api-request-blob",
+    "api-request-route",
     "api-request-shape",
     "ai-title",
     "atis-latch",
@@ -38,14 +39,17 @@ const BOOKKEEPING: &[&str] = &[
     "custom-title",
     "file-history-delta",
     "file-history-snapshot",
+    "isolation-latch",
     "last-prompt",
     "mode",
     "permission-mode",
     "pr-link",
     "progress",
     "queue-operation",
+    "session-owner",
     "summary",
     "system",
+    "tools-used",
 ];
 
 pub(super) fn read(config_dir: &Path, session_id: &str) -> anyhow::Result<Option<TranscriptRead>> {
@@ -585,6 +589,26 @@ mod tests {
         );
         assert_eq!(read.transcript.turns.len(), 3, "the rest still reads");
         assert_eq!(read.transcript.turns[1].text(), "Hello.");
+    }
+
+    #[test]
+    fn session_bookkeeping_records_are_known() {
+        let dir = tod_test_util::scratch_dir("tod-claude-bookkeeping");
+        let path = dir.join("s1.jsonl");
+        std::fs::write(
+            &path,
+            [
+                r#"{"type":"api-request-route","provider":"anthropic","credential":"login","sessionId":"s1"}"#,
+                r#"{"type":"isolation-latch","side":"connectors","sessionId":"s1"}"#,
+                r#"{"type":"session-owner","accountUuid":"a","organizationUuid":"o","sessionId":"s1"}"#,
+                r#"{"type":"tools-used","tools":["Bash"],"sessionId":"s1"}"#,
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        let read = read_session(&path, "s1").unwrap().into_transcript();
+        assert_eq!(read.problems, vec![]);
+        assert!(read.transcript.turns.is_empty());
     }
 
     #[test]

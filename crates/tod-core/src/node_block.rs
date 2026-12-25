@@ -133,6 +133,14 @@ pub fn blockers_of(conn: &rusqlite::Connection, node: Uuid) -> Result<Vec<Blocke
     node_blocks::active_blocks(conn, node)?.into_iter().map(|block| describe(conn, block)).collect()
 }
 
+/// Whether a prerequisite that has yet to ship holds `node` in the state it is
+/// in: its run then waits on that ([`guard`]), and so does its standing
+/// (`next_actor`), whatever the run last ended on.
+pub fn held(conn: &rusqlite::Connection, node: Uuid) -> Result<bool> {
+    let state = NodeRepo::new(conn).get_lifecycle(node)?.unwrap_or_default();
+    Ok(blockers_of(conn, node)?.iter().any(|b| b.applies(&state) && b.holds()))
+}
+
 pub fn blockers_for_nodes(conn: &rusqlite::Connection, nodes: &[Uuid]) -> Result<HashMap<Uuid, Vec<Blocker>>> {
     let nodes: HashSet<_> = nodes.iter().copied().collect();
     let mut out: HashMap<Uuid, Vec<Blocker>> = HashMap::new();

@@ -38,9 +38,6 @@ export type Page = {
 	view: () -> Node,
 	-- Put ahead of this page (an id), else after the rest.
 	before: string?,
-	-- Out of plugins' reach (an account's, anything that spends or
-	-- deletes).
-	private: boolean?,
 	-- The heading it's listed under ("Personal", "Devices", …): a heading
 	-- shows where the group changes, down the list's order.
 	group: string?,
@@ -461,9 +458,8 @@ function M.View(props: { inset: boolean?, collapsed: State<boolean>? }?): Node
 						local page = M.page(id) :: Page
 						-- Every page centred in the room beside the list, however
 						-- it's built (the presence's own `items` doesn't reach
-						-- inside a page's node); a private one out of plugins' reach.
+						-- inside a page's node).
 						return ui.column {
-							hook = if page.private then false else nil,
 							w_full = true,
 							items = "center",
 							page.view(),

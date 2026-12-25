@@ -24,6 +24,7 @@ pub(super) const CLAUDE: &[(&str, ToolClass)] = &[
     ("TaskStop", Other),
     ("TaskUpdate", Other),
     ("TodoWrite", Other),
+    ("ToolSearch", Other),
 ];
 
 pub(super) const CODEX: &[(&str, ToolClass)] = &[
@@ -44,6 +45,7 @@ pub(super) const CODEX: &[(&str, ToolClass)] = &[
     ("js", Other),
     ("request_user_input", Other),
     ("update_plan", Other),
+    ("wait", Other),
     ("write_stdin", Other),
 ];
 
@@ -56,6 +58,9 @@ pub(super) fn classify(
     match tools.iter().find(|(tool, _)| *tool == name) {
         Some((_, Shell)) => shell_class(target),
         Some((_, class)) => *class,
+        // A connector's tool: which ones there are is the user's setup, not
+        // the transcript's format.
+        None if name.starts_with("mcp__") => Other,
         None => {
             problems.note(format!("unknown tool \"{name}\""));
             Other
@@ -79,6 +84,15 @@ fn shell_class(command: Option<&str>) -> ToolClass {
 mod tests {
     use super::*;
     use crate::{Session, SessionEventKind, read_claude_session, read_codex_session};
+
+    #[test]
+    fn connector_tools_are_not_a_format_change() {
+        let mut problems = Problems::default();
+        assert_eq!(classify(CLAUDE, "mcp__claude_ai_Notion__notion-search", None, &mut problems), Other);
+        assert_eq!(classify(CLAUDE, "ToolSearch", None, &mut problems), Other);
+        assert_eq!(classify(CODEX, "wait", None, &mut problems), Other);
+        assert!(problems.into_vec().is_empty());
+    }
 
     #[test]
     fn equivalent_work_has_the_same_tool_classes_on_both_platforms() {

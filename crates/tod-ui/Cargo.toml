@@ -25,9 +25,9 @@ anyhow = "1"
 tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
-zgx = { git = "https://github.com/zeronsh/zgx", rev = "b8f298b6b9d1a363adf9e21655334a6e260dc4c7" }
-zgx-desktop = { git = "https://github.com/zeronsh/zgx", rev = "b8f298b6b9d1a363adf9e21655334a6e260dc4c7" }
-zgx-script = { git = "https://github.com/zeronsh/zgx", rev = "b8f298b6b9d1a363adf9e21655334a6e260dc4c7", default-features = false, features = ["i18n", "svg", "png"] }
+zgx = { git = "https://github.com/zeronsh/zgx", rev = "cf92297ca10fd1e95c048c6c5b3465b434a97cf0" }
+zgx-desktop = { git = "https://github.com/zeronsh/zgx", rev = "cf92297ca10fd1e95c048c6c5b3465b434a97cf0" }
+zgx-script = { git = "https://github.com/zeronsh/zgx", rev = "cf92297ca10fd1e95c048c6c5b3465b434a97cf0", default-features = false, features = ["i18n", "svg", "png"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
@@ -37,7 +37,7 @@ objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSError"
 objc2-app-kit = { version = "0.3", features = ["NSWorkspace", "NSApplication", "NSResponder", "NSImage", "block2"] }
 
 [build-dependencies]
-zgx-script = { git = "https://github.com/zeronsh/zgx", rev = "b8f298b6b9d1a363adf9e21655334a6e260dc4c7", default-features = false }
+zgx-script = { git = "https://github.com/zeronsh/zgx", rev = "cf92297ca10fd1e95c048c6c5b3465b434a97cf0", default-features = false }
 
 [dev-dependencies]
 tod-test-util = { path = "../tod-test-util" }

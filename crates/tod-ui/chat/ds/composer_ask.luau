@@ -204,10 +204,8 @@ M.Question = ui.component(function(props: QuestionProps): Node
 	local page = if q.pages and q.pages > 1 then `{q.page or 1}/{q.pages}` else nil
 	-- One left edge for all of it, the draft's own (the pill's text inset):
 	-- the kind, the question, its hint, the options' number caps and the
-	-- answer typed under them. (Out of plugins' reach: the agent's question
-	-- is the person's to answer.)
+	-- answer typed under them.
 	return ui.column {
-		hook = false,
 		w_full = true,
 		px = "$space.4",
 		pt = "$space.2",
@@ -240,9 +238,7 @@ end)
 
 M.Approval = ui.component(function(props: ApprovalProps): Node
 	local a = props.approval
-	-- (Out of plugins' reach: what the agent may do is the person's to say.)
 	return ui.column {
-		hook = false,
 		w_full = true,
 		px = "$space.4",
 		pt = "$space.2",

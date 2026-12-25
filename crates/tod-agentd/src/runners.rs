@@ -497,11 +497,14 @@ impl Runners {
                 Ok(RunnerPlace::Supervisor) => {
                     // Its autopilot runs under the supervisor now: this run is
                     // not resumed, and not kept as a slot, so nothing here
-                    // starts it later. A cut-off one is shown on the node.
-                    let err = anyhow!(SUPERVISED);
-                    tracing::error!(%node, "not resuming the saved local run: {err:#}");
+                    // starts it later. A cut-off one is a failure, shown on
+                    // the node; one that had ended has nothing to resume.
                     if state.outcome.is_none() {
+                        let err = anyhow!(SUPERVISED);
+                        tracing::error!(%node, "not resuming the saved local run: {err:#}");
                         self.record_start_failure(node, &err);
+                    } else {
+                        tracing::info!(%node, "the saved local run ended before its node moved to a cloud sandbox; it holds no slot");
                     }
                     continue;
                 }

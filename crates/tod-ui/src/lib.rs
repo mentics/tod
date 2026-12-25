@@ -3880,6 +3880,17 @@ fn press(ui: &mut zgx::widgets::Ui, key: Key, modifiers: Modifiers) {
     ui.prepare_frame();
 }
 
+/// Reads each text's lines as assistive technology is given them: one cut short
+/// by an ellipsis once panicked there, at every update of the window.
+fn read_every_text(scene: &zgx::scene::Scene) {
+    let (mut left, mut read) = (vec![scene.root()], 0);
+    while let Some(node) = left.pop() {
+        left.extend_from_slice(scene.children(node));
+        read += usize::from(scene.text_lines(node).is_some());
+    }
+    assert!(read > 0, "the window shows text");
+}
+
 fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) {
     #[cfg(feature = "live")]
     settings::smoke_check();
@@ -3908,6 +3919,7 @@ fn combined_smoke_test(ui: &mut zgx::widgets::Ui, app: &App, view: &ViewHandle) 
     press(ui, Key::Enter, ordinary);
     ui.prepare_frame();
     assert_eq!(ui.input.focused(), view.find("s0-collection-pane"));
+    read_every_text(&ui.scene.borrow());
 
     press(ui, Key::Character("k".into()), primary);
     ui.dispatch(InputEvent::Text("edit collection".into()));

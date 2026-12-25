@@ -479,7 +479,9 @@ pub const UNSERVED_WAIT_GRACE_MS: i64 = 10 * 60 * 1000;
 /// request left draft). Each is for `github_wait::reconcile_unserved`, which
 /// reads GitHub and either records a wait again or says the node can go on.
 /// `now - since` of the oldest is the statistic that shows the fault sooner:
-/// it should be about zero.
+/// it should be about zero. A node a prerequisite holds waits on that, not on
+/// GitHub, and the daemon starts it when the prerequisite ships
+/// (`crate::node_block`): it is not one of these.
 pub fn unserved_github_waits(fleet: &FleetStore, now: i64) -> Result<Vec<(Uuid, i64)>> {
     fleet.read(|conn| {
         let mut found = Vec::new();
@@ -491,7 +493,9 @@ pub fn unserved_github_waits(fleet: &FleetStore, now: i64) -> Result<Vec<(Uuid, 
             if !matches!(state.as_deref(), Some("pr_draft" | "pr_review" | "approved" | "merged")) {
                 continue;
             }
-            if tod_store::waits::WaitRepo::new(conn).list_pending_for_node(row.node_id)?.is_empty() {
+            if tod_store::waits::WaitRepo::new(conn).list_pending_for_node(row.node_id)?.is_empty()
+                && !crate::node_block::held(conn, row.node_id)?
+            {
                 found.push((row.node_id, now - row.since));
             }
         }

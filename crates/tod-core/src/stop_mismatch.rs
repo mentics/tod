@@ -7,7 +7,8 @@
 //! standing ([`crate::next_actor`]). A stopped run must read as the user's to
 //! look at, a failure ([`YouReason::is_failure`]; a request or permission
 //! that the run's end sits behind counts). An independent gate check may
-//! briefly take over the standing. `lasted_ms` says since when the run has
+//! briefly take over the standing, and a prerequisite that has yet to ship
+//! owns it ([`crate::node_block::held`]). `lasted_ms` says since when the run has
 //! been stopped. Read by the
 //! daemon's tick (a logged line) and `tod-cli stats --section stop-mismatch`.
 //!
@@ -124,7 +125,15 @@ pub fn find_with(conn: &Connection, standings: &HashMap<Uuid, NodeStanding>, now
     for lease in ActivityRepo::new(conn).list_for_nodes(&ids)? {
         leases.entry(lease.node_id).or_default().push(lease);
     }
-    let mut out = detect(&rows, standings, now_ms);
+    let mut out = Vec::new();
+    for found in detect(&rows, standings, now_ms) {
+        // A prerequisite owns the wait, whatever the run stopped on: the
+        // standing says so on purpose, and the stop shows once it ships.
+        let waiting = matches!(standings.get(&found.node_id), Some(NodeStanding { actor: NextActor::Others { .. }, .. }));
+        if !(waiting && crate::node_block::held(conn, found.node_id)?) {
+            out.push(found);
+        }
+    }
     out.extend(detect_ghosts(&rows, &leases, standings, now_ms));
     out.sort_by(|a, b| b.lasted_ms.cmp(&a.lasted_ms).then(a.node_id.cmp(&b.node_id)));
     Ok(out)
@@ -267,6 +276,36 @@ mod tests {
         let rows = [row(a, Phase::Stopped, kind::FAILED, 0)];
         let standings: HashMap<_, _> = [standing(a, others())].into();
         assert_eq!(detect(&rows, &standings, 5).len(), 1);
+    }
+
+    #[test]
+    fn a_stopped_run_held_by_a_prerequisite_is_not_counted_until_it_ships() {
+        use tod_store::outline::{repos::NodeRepo, uuid_blob::uuid_to_blob};
+        let dir = tod_test_util::scratch_dir("tod-stop-mismatch");
+        let conn = tod_store::fleet::schema::open_writer_connection(&dir.join("tod.db")).unwrap();
+        let [held, blocker] = ["held", "blocker"].map(|slug| {
+            let id = Uuid::new_v4();
+            NodeRepo::new(&conn).create_with_id(id, slug, slug).unwrap();
+            conn.execute(
+                "INSERT INTO node_lifecycle (node_id, state, updated_at) VALUES (?1, 'review', 7)",
+                rusqlite::params![uuid_to_blob(id)],
+            )
+            .unwrap();
+            id
+        });
+        let draft = crate::run_state::waiting_outside("a review");
+        let draft = tod_store::run_state::Draft { phase: Phase::Stopped, reason_kind: kind::FAILED.into(), ..draft };
+        tod_store::run_state::set(&conn, held, &draft, "local", 1_000).unwrap();
+        tod_store::node_blocks::block(&conn, "user", held, blocker, "ships first").unwrap();
+        let standings: HashMap<_, _> = [standing(held, others())].into();
+        assert_eq!(find_with(&conn, &standings, 10_000).unwrap(), vec![]);
+
+        conn.execute(
+            "UPDATE node_lifecycle SET state = 'released' WHERE node_id = ?1",
+            rusqlite::params![uuid_to_blob(blocker)],
+        )
+        .unwrap();
+        assert_eq!(find_with(&conn, &standings, 10_000).unwrap().len(), 1, "then it hides the stop");
     }
 
     #[test]

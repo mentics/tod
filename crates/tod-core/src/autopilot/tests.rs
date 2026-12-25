@@ -3030,6 +3030,23 @@ fn a_missed_ready_for_review_event_is_found_and_reconciled_against_github() {
     }
     assert_eq!(unserved().iter().map(|(n, _)| *n).collect::<Vec<_>>(), vec![fx.node]);
 
+    // Held by a prerequisite, it waits on that and not on GitHub.
+    {
+        let conn = rusqlite::Connection::open(fx.fleet.paths().db()).unwrap();
+        let blocker = uuid::Uuid::new_v4();
+        tod_store::outline::repos::NodeRepo::new(&conn).create_with_id(blocker, "blocker", "blocker").unwrap();
+        conn.execute(
+            "INSERT INTO node_lifecycle (node_id, state, updated_at) VALUES (?1, 'active', 7)",
+            rusqlite::params![tod_store::outline::uuid_blob::uuid_to_blob(blocker)],
+        )
+        .unwrap();
+        tod_store::node_blocks::block(&conn, "user", fx.node, blocker, "ships first").unwrap();
+        assert!(unserved().is_empty(), "the prerequisite owns the wait");
+        conn.execute("UPDATE node_lifecycle SET state = 'released' WHERE node_id = ?1", rusqlite::params![tod_store::outline::uuid_blob::uuid_to_blob(blocker)])
+            .unwrap();
+    }
+    assert_eq!(unserved().len(), 1, "the prerequisite shipped");
+
     // Still a draft: the look records the wait again, and the run is served.
     let found = super::reconcile_unserved(&fx.fleet, fx.node, &fx.root).unwrap();
     assert!(matches!(found, super::Reconciled::StillWaiting { .. }), "{found:?}");
