@@ -17,18 +17,23 @@ pub(super) fn git_in(dir: &std::path::Path, args: &[&str]) {
 /// `main`, on the node's branch with nothing of its own.
 pub(super) fn workspace_is_a_clone(fx: &Fixture) -> PathBuf {
     let origin = fx.root.join("origin.git");
-    let seed = fx.root.join("seed");
     let workspace = fx.root.join("workspace");
-    std::fs::create_dir_all(&origin).unwrap();
-    git_in(&origin, &["init", "-q", "--bare", "-b", "main"]);
-    git_in(&fx.root, &["clone", "-q", origin.to_str().unwrap(), seed.to_str().unwrap()]);
-    std::fs::write(seed.join("a"), "a").unwrap();
-    git_in(&seed, &["add", "."]);
-    git_in(&seed, &["commit", "-qm", "base"]);
-    git_in(&seed, &["push", "-q", "origin", "HEAD:main"]);
     std::fs::remove_dir_all(&workspace).unwrap();
-    git_in(&fx.root, &["clone", "-q", origin.to_str().unwrap(), workspace.to_str().unwrap()]);
-    git_in(&workspace, &["checkout", "-q", "-b", "task/x"]);
+    if origin.exists() {
+        std::fs::remove_dir_all(&origin).unwrap();
+    }
+    tod_test_util::copy_of_repos("workspace-clone", &fx.root, |root| {
+        let (origin, seed, workspace) = (root.join("origin.git"), root.join("seed"), root.join("workspace"));
+        std::fs::create_dir_all(&origin).unwrap();
+        git_in(&origin, &["init", "-q", "--bare", "-b", "main"]);
+        git_in(&root.to_path_buf(), &["clone", "-q", origin.to_str().unwrap(), seed.to_str().unwrap()]);
+        std::fs::write(seed.join("a"), "a").unwrap();
+        git_in(&seed, &["add", "."]);
+        git_in(&seed, &["commit", "-qm", "base"]);
+        git_in(&seed, &["push", "-q", "origin", "HEAD:main"]);
+        git_in(&root.to_path_buf(), &["clone", "-q", origin.to_str().unwrap(), workspace.to_str().unwrap()]);
+        git_in(&workspace, &["checkout", "-q", "-b", "task/x"]);
+    });
     // What making the checkout records: the node's branch, and where it was born.
     fx.fleet
         .enqueue(tod_store::fleet::FleetMutation::UpdateTaskBranch { id: fx.node.to_string(), branch: Some("task/x".into()) })

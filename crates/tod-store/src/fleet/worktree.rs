@@ -2207,11 +2207,38 @@ git -c safe.directory='*' branch "$b" "origin/$b" >/dev/null 2>&1 || fail "git b
 git -c safe.directory='*' reset -q 2>&1 || fail "git reset failed"
 "#;
 
+/// Whether `dir` is a repository's own checkout, or a linked worktree whose
+/// registration names it back: [`HEALTH_SH`]'s ordinary case, told without
+/// starting a shell. `false` leaves it to the script.
+#[cfg(unix)]
+fn registration_is_sound(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let dot_git = dir.join(".git");
+    if dot_git.is_dir() {
+        return true;
+    }
+    let Ok(text) = std::fs::read_to_string(&dot_git) else { return false };
+    let Some(admin) = text.lines().find_map(|l| l.strip_prefix("gitdir: ")) else { return false };
+    let Ok(claimed) = std::fs::read_to_string(dir.join(admin).join("gitdir")) else { return false };
+    let claimed = Path::new(claimed.lines().next().unwrap_or_default());
+    match (claimed.is_absolute().then(|| std::fs::metadata(claimed)), std::fs::metadata(&dot_git)) {
+        (Some(Ok(a)), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
 /// Looks at `worktree`'s registration without changing anything. One process
 /// (in a container, one `docker exec`): not on the UI thread. A folder that is
 /// not there is [`WorktreeHealth::Sound`] (other paths report it).
 pub fn worktree_health(worktree: &Workdir) -> Result<WorktreeHealth> {
     if !worktree.is_dir() {
+        return Ok(WorktreeHealth::Sound);
+    }
+    #[cfg(unix)]
+    if let Workdir::Host(path) = worktree
+        && registration_is_sound(path)
+        && crate::fleet::git_read::head_resolves(path) == Some(true)
+    {
         return Ok(WorktreeHealth::Sound);
     }
     let out = worktree.output("sh", &["-c", HEALTH_SH])?;
@@ -2793,6 +2820,11 @@ mod tests {
 
     fn init_temp_repo() -> PathBuf {
         let dir = crate::fleet::test_util::scratch_dir("tod-wt-");
+        tod_test_util::copy_of_repos("one-commit", &dir, make_temp_repo);
+        dir
+    }
+
+    fn make_temp_repo(dir: &Path) {
         StdCommand::new("git")
             .args(["init", "-b", "main"])
             .current_dir(&dir)
@@ -2817,7 +2849,6 @@ mod tests {
             .current_dir(&dir)
             .output()
             .unwrap();
-        dir
     }
 
     fn git_in(dir: &Workdir, args: &[&str]) -> String {
@@ -2837,14 +2868,19 @@ mod tests {
 
     /// A superproject on `main` with two submodules, `a` and `b`, both detached.
     fn repo_with_submodules() -> Workdir {
-        let sub = init_temp_repo();
-        let top = Workdir::host(init_temp_repo());
-        let sub_url = sub.to_string_lossy().replace('\\', "/");
-        git_in(&top, &["submodule", "add", "-q", &sub_url, "a"]);
-        git_in(&top, &["submodule", "add", "-q", &sub_url, "b"]);
-        git_in(&top, &["commit", "-q", "-m", "subs"]);
-        git_in(&top, &["submodule", "update", "-q", "--checkout"]);
-        top
+        let root = crate::fleet::test_util::scratch_dir("tod-wt-");
+        tod_test_util::copy_of_repos("two-submodules", &root, |root| {
+            for name in ["sub", "top"] {
+                fs::create_dir(root.join(name)).unwrap();
+                make_temp_repo(&root.join(name));
+            }
+            let top = Workdir::host(root.join("top"));
+            git_in(&top, &["submodule", "add", "-q", "../sub", "a"]);
+            git_in(&top, &["submodule", "add", "-q", "../sub", "b"]);
+            git_in(&top, &["commit", "-q", "-m", "subs"]);
+            git_in(&top, &["submodule", "update", "-q", "--checkout"]);
+        });
+        Workdir::host(root.join("top"))
     }
 
     #[test]
@@ -3065,6 +3101,7 @@ mod tests {
         }));
         let top = repo_with_submodules();
         git_in(&top.join("a"), &["remote", "set-url", "origin", "https://tod-no-such-host.invalid/r.git"]);
+        crate::fleet::workdir::shorten_fetch_retries();
         let node = uuid::Uuid::new_v4();
         let _scope = crate::fleet::workdir::scope_retries_to_node(&node.to_string());
         assert!(branch_submodules_from_origin(&top, "task/x").is_err());

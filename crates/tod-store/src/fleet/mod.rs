@@ -7,6 +7,7 @@ pub mod cli_relay;
 pub mod code_editor;
 pub mod command_log;
 pub mod dev_container;
+pub mod git_read;
 pub mod launch;
 pub mod lock;
 pub mod maintenance;

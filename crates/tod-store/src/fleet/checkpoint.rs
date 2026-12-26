@@ -471,17 +471,19 @@ mod tests {
     impl Fixture {
         fn new() -> Self {
             let root = tod_test_util::scratch_dir(format!("tod-ckpt-{}", uuid::Uuid::new_v4()));
+            tod_test_util::copy_of_repos("remote-and-seed", &root, |root| {
+                let (remote, seed) = (root.join("remote.git"), root.join("seed"));
+                std::fs::create_dir_all(&remote).unwrap();
+                run(&remote, &["init", "--bare", "-q", "-b", "main"]);
+                run(root, &["clone", "-q", remote.to_str().unwrap(), "seed"]);
+                std::fs::write(seed.join("a.txt"), "one\n").unwrap();
+                std::fs::write(seed.join(".gitignore"), "scratch/\n").unwrap();
+                run(&seed, &["add", "."]);
+                run(&seed, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);
+                run(&seed, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+            });
             let remote = root.join("remote.git");
-            std::fs::create_dir_all(&remote).unwrap();
-            run(&remote, &["init", "--bare", "-q", "-b", "main"]);
-            let f = Self { root, remote };
-            let seed = f.clone_named("seed");
-            std::fs::write(seed.join("a.txt"), "one\n").unwrap();
-            std::fs::write(seed.join(".gitignore"), "scratch/\n").unwrap();
-            run(&seed, &["add", "."]);
-            run(&seed, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);
-            run(&seed, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
-            f
+            Self { root, remote }
         }
 
         fn clone_named(&self, name: &str) -> PathBuf {

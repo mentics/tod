@@ -279,24 +279,27 @@ mod tests {
         let root = tod_test_util::scratch_dir(format!("tod-sup-git-{}", std::process::id()))
             .join(format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&root).unwrap();
-        let (sub_remote, ws_remote) = (root.join("kb.git"), root.join("ws.git"));
-        run(&root, &["init", "-q", "--bare", "-b", "main", sub_remote.to_str().unwrap()]);
-        run(&root, &["init", "-q", "--bare", "-b", "main", ws_remote.to_str().unwrap()]);
-        let subseed = root.join("subseed");
-        run(&root, &["clone", "-q", sub_remote.to_str().unwrap(), subseed.to_str().unwrap()]);
-        std::fs::write(subseed.join("a"), "a").unwrap();
-        run(&subseed, &["add", "."]);
-        run(&subseed, &["commit", "-qm", "kb"]);
-        run(&subseed, &["push", "-q", "origin", "HEAD:main"]);
-        let seed = root.join("seed");
-        run(&root, &["clone", "-q", ws_remote.to_str().unwrap(), seed.to_str().unwrap()]);
-        run(&seed, &["submodule", "add", "-q", sub_remote.to_str().unwrap(), "kb"]);
-        run(&seed, &["commit", "-qm", "ws"]);
-        run(&seed, &["push", "-q", "origin", "HEAD:main"]);
-        let work = root.join("work");
-        run(&root, &["clone", "-q", "--recurse-submodules", ws_remote.to_str().unwrap(), work.to_str().unwrap()]);
-        run(&work, &["checkout", "-q", "-b", "task/x"]);
-        run(&work.join("kb"), &["checkout", "-q", "-b", "task/x"]);
+        tod_test_util::copy_of_repos("workspace-with-kb", &root, |root| {
+            let (sub_remote, ws_remote) = (root.join("kb.git"), root.join("ws.git"));
+            run(&root, &["init", "-q", "--bare", "-b", "main", sub_remote.to_str().unwrap()]);
+            run(&root, &["init", "-q", "--bare", "-b", "main", ws_remote.to_str().unwrap()]);
+            let subseed = root.join("subseed");
+            run(&root, &["clone", "-q", sub_remote.to_str().unwrap(), subseed.to_str().unwrap()]);
+            std::fs::write(subseed.join("a"), "a").unwrap();
+            run(&subseed, &["add", "."]);
+            run(&subseed, &["commit", "-qm", "kb"]);
+            run(&subseed, &["push", "-q", "origin", "HEAD:main"]);
+            let seed = root.join("seed");
+            run(&root, &["clone", "-q", ws_remote.to_str().unwrap(), seed.to_str().unwrap()]);
+            run(&seed, &["submodule", "add", "-q", "../kb.git", "kb"]);
+            run(&seed, &["commit", "-qm", "ws"]);
+            run(&seed, &["push", "-q", "origin", "HEAD:main"]);
+            let work = root.join("work");
+            run(&root, &["clone", "-q", "--recurse-submodules", ws_remote.to_str().unwrap(), work.to_str().unwrap()]);
+            run(&work, &["checkout", "-q", "-b", "task/x"]);
+            run(&work.join("kb"), &["checkout", "-q", "-b", "task/x"]);
+        });
+        let (work, ws_remote, sub_remote) = (root.join("work"), root.join("ws.git"), root.join("kb.git"));
         (work, ws_remote, sub_remote)
     }
 

@@ -667,15 +667,20 @@ fn init_workspace_repo(workspace: &std::path::Path) {
             .unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     };
-    let origin = workspace.with_file_name("origin.git");
-    std::fs::create_dir_all(&origin).unwrap();
-    git(&origin, &["init", "-q", "--bare"]);
-    git(workspace, &["init", "-q"]);
-    git(workspace, &["commit", "-q", "--allow-empty", "-m", "first"]);
-    git(workspace, &["remote", "add", "origin", &origin.display().to_string()]);
-    git(workspace, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
-    git(workspace, &["fetch", "-q", "origin"]);
-    git(workspace, &["remote", "set-head", "origin", "main"]);
+    let root = workspace.parent().unwrap();
+    assert_eq!(workspace, root.join("workspace"));
+    tod_test_util::copy_of_repos("autopilot-workspace", root, |root| {
+        let (origin, workspace) = (root.join("origin.git"), &root.join("workspace"));
+        std::fs::create_dir_all(&origin).unwrap();
+        std::fs::create_dir_all(workspace).unwrap();
+        git(&origin, &["init", "-q", "--bare"]);
+        git(workspace, &["init", "-q"]);
+        git(workspace, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(workspace, &["remote", "add", "origin", &origin.display().to_string()]);
+        git(workspace, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+        git(workspace, &["fetch", "-q", "origin"]);
+        git(workspace, &["remote", "set-head", "origin", "main"]);
+    });
 }
 
 fn bare() -> Fixture {

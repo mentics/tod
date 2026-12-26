@@ -269,6 +269,7 @@ mod tests {
         for args in [&["init", "-q"][..], &["remote", "add", "origin", "https://tod-no-such-host.invalid/r.git"][..]] {
             assert!(std::process::Command::new("git").arg("-C").arg(&dir).args(args).status().unwrap().success());
         }
+        crate::fleet::workdir::shorten_fetch_retries();
         let node = uuid::Uuid::new_v4();
         {
             let _scope = crate::fleet::workdir::scope_retries_to_node(&node.to_string());

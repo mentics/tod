@@ -85,7 +85,7 @@ pub fn run(data_root: &Path) -> Result<bool> {
 
     // The store comes before the port: a client that can connect can write.
     // It takes its own lock before any migration.
-    let store = Arc::new(open_store(data_root, STORE_LOCK_WAIT)?);
+    let store = Arc::new(open_store(data_root, store_lock_wait()?)?);
 
     // The user's undo and redo stacks survive this daemon restarting: loaded
     // now, saved after each change (`command_log::persist`).
@@ -248,6 +248,17 @@ fn report_transcript_format(notice: tod_core::run_transcript::FormatNotice) {
 /// How long a starting daemon waits for the store's lock. Under the 60s its
 /// starter waits for it to answer.
 const STORE_LOCK_WAIT: Duration = Duration::from_secs(30);
+
+/// Milliseconds instead of [`STORE_LOCK_WAIT`], for a test of a daemon that
+/// never gets the lock.
+const TEST_STORE_WAIT_ENV: &str = "TOD_AGENTD_TEST_STORE_WAIT_MS";
+
+fn store_lock_wait() -> Result<Duration> {
+    match std::env::var(TEST_STORE_WAIT_ENV) {
+        Ok(ms) => Ok(Duration::from_millis(ms.parse().with_context(|| format!("{TEST_STORE_WAIT_ENV}={ms}"))?)),
+        Err(_) => Ok(STORE_LOCK_WAIT),
+    }
+}
 
 /// Opens the store, waiting up to `wait` while another process holds its lock.
 /// A `tod-cli` the old daemon ran (or a person's) holds it while it writes and

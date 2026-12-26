@@ -96,17 +96,18 @@ mod tests {
     impl Repos {
         fn new() -> Self {
             let tmp = tempfile::tempdir().unwrap();
-            let origin = tmp.path().join("origin.git");
-            let seed = tmp.path().join("seed");
-            let work = tmp.path().join("work");
-            std::fs::create_dir_all(&origin).unwrap();
-            git(&origin, &["init", "-q", "--bare", "-b", "main"]);
-            git(tmp.path(), &["clone", "-q", origin.to_str().unwrap(), seed.to_str().unwrap()]);
-            std::fs::write(seed.join("a"), "1").unwrap();
-            git(&seed, &["add", "."]);
-            git(&seed, &["commit", "-q", "-m", "one"]);
-            git(&seed, &["push", "-q", "origin", "HEAD:main"]);
-            git(tmp.path(), &["clone", "-q", origin.to_str().unwrap(), work.to_str().unwrap()]);
+            let (origin, work) = (tmp.path().join("origin.git"), tmp.path().join("work"));
+            tod_test_util::copy_of_repos("origin-and-work", tmp.path(), |root| {
+                let (origin, seed, work) = (root.join("origin.git"), root.join("seed"), root.join("work"));
+                std::fs::create_dir_all(&origin).unwrap();
+                git(&origin, &["init", "-q", "--bare", "-b", "main"]);
+                git(root, &["clone", "-q", origin.to_str().unwrap(), seed.to_str().unwrap()]);
+                std::fs::write(seed.join("a"), "1").unwrap();
+                git(&seed, &["add", "."]);
+                git(&seed, &["commit", "-q", "-m", "one"]);
+                git(&seed, &["push", "-q", "origin", "HEAD:main"]);
+                git(root, &["clone", "-q", origin.to_str().unwrap(), work.to_str().unwrap()]);
+            });
             Repos { _tmp: tmp, origin, work }
         }
 

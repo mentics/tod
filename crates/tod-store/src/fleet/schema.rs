@@ -88,8 +88,7 @@ mod test_template {
         let making = tempfile::TempDir::new_in(&dir)?;
         let made = making.path().join("tod.db");
         let conn = super::open_and_migrate(&made).context("migrate the test database template")?;
-        // Seeded from the environment of whoever opens the copy.
-        conn.execute("DELETE FROM git_identity", [])?;
+        // It keeps this machine's git identity: every test would seed the same.
         // Out of the write-ahead log, so the one file is the whole database.
         conn.execute_batch("PRAGMA journal_mode=DELETE;")?;
         conn.close().map_err(|(_, error)| error).context("close the test database template")?;

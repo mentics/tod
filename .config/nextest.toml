@@ -7,6 +7,16 @@ experimental = ["setup-scripts"]
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 3 }
 
+# Tests that start real daemons and supervisors take the longest: started first,
+# they do not hold up the end of the run.
+[[profile.default.overrides]]
+filter = "binary_id(/^tod(-supervisor)?::/)"
+priority = 100
+
+[[profile.default.overrides]]
+filter = "package(tod-core) and test(/^autopilot::/)"
+priority = 50
+
 # Nextest has setup scripts but no teardown, so it cannot fail a run that left
 # files in the temp dir. `scripts/check-test-leaks.sh` does: it runs this same
 # command with TMPDIR set to a fresh empty directory and fails on any leftover.

@@ -7,6 +7,9 @@
 //! thread ends (libtest runs each test on its own thread), even when the test
 //! panics. `scripts/check-test-leaks.sh` fails the build when anything is left.
 
+mod repos;
+pub use repos::copy_of_repos;
+
 use std::cell::RefCell;
 use std::path::PathBuf;
 

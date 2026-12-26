@@ -23,6 +23,9 @@ fn root(name: &str) -> (PathBuf, Cleanup) {
     let dir = tod_test_util::scratch_dir(format!("tod-agentd-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    // A database that is there already (a copy under nextest), so no daemon
+    // spends seconds of CPU on every migration first.
+    drop(tod_store::fleet::schema::open_writer_connection(&dir.join("tod.db")).unwrap());
     (dir.clone(), Cleanup(dir))
 }
 

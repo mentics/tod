@@ -46,6 +46,25 @@ pub const FETCH_RETRY_BACKOFF: &[std::time::Duration] = &[
     std::time::Duration::from_millis(10000),
 ];
 
+fn fetch_retry_backoff() -> &'static [std::time::Duration] {
+    #[cfg(test)]
+    if SHORT_FETCH_RETRIES.load(std::sync::atomic::Ordering::Relaxed) {
+        const SHORT: &[std::time::Duration] = &[std::time::Duration::from_millis(5); FETCH_RETRY_BACKOFF.len()];
+        return SHORT;
+    }
+    FETCH_RETRY_BACKOFF
+}
+
+#[cfg(test)]
+static SHORT_FETCH_RETRIES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// For a test about what a retried fetch reports: every attempt is made, with
+/// next to no wait between them.
+#[cfg(test)]
+pub(crate) fn shorten_fetch_retries() {
+    SHORT_FETCH_RETRIES.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Whether git's stderr says a fetch lost a race with another git process on
 /// the same repository: a ref or file lock held ("Unable to create
 /// '...lock': File exists", "cannot lock ref"), or a ref that moved under it
@@ -516,7 +535,7 @@ impl Workdir {
         match self {
             Self::Sandbox { sandbox, path } => {
                 let full: Vec<&str> = CONTAINER_GIT_CONFIG.iter().chain(args).copied().collect();
-                retry_network_git(&self.to_string(), args, FETCH_RETRY_BACKOFF, || {
+                retry_network_git(&self.to_string(), args, fetch_retry_backoff(), || {
                     SandboxExec::new(sandbox).output_within(limit, path, "git", &full)
                 }, || {})
             }
@@ -539,7 +558,7 @@ impl Workdir {
         retry_network_git(
             &self.to_string(),
             args,
-            FETCH_RETRY_BACKOFF,
+            fetch_retry_backoff(),
             || {
                 if is_overlay_git(args)
                     && let Some(output) = crate::overlay::git_with_overlay(self, args, None)?
@@ -575,6 +594,9 @@ impl Workdir {
         match self {
             Self::Host(path) => {
                 let path = strip_verbatim(path);
+                if let Some(answer) = crate::fleet::git_read::answer(&path, args) {
+                    return Ok(answer);
+                }
                 Ok(Command::new("git")
                     .args(NO_AUTO_MAINTENANCE)
                     .arg("-C")

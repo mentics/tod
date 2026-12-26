@@ -814,24 +814,27 @@ mod tests {
     fn fixture() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
-        let (sub_remote, ws_remote) = (root.join("kb.git"), root.join("ws.git"));
-        run(&root, &["init", "-q", "--bare", "-b", "main", sub_remote.to_str().unwrap()]);
-        run(&root, &["init", "-q", "--bare", "-b", "main", ws_remote.to_str().unwrap()]);
-        let subseed = root.join("subseed");
-        run(&root, &["clone", "-q", sub_remote.to_str().unwrap(), subseed.to_str().unwrap()]);
-        std::fs::write(subseed.join("a"), "a").unwrap();
-        run(&subseed, &["add", "."]);
-        run(&subseed, &["commit", "-qm", "kb"]);
-        run(&subseed, &["push", "-q", "origin", "HEAD:main"]);
-        let seed = root.join("seed");
-        run(&root, &["clone", "-q", ws_remote.to_str().unwrap(), seed.to_str().unwrap()]);
-        run(&seed, &["submodule", "add", "-q", sub_remote.to_str().unwrap(), "kb"]);
-        run(&seed, &["commit", "-qm", "ws"]);
-        run(&seed, &["push", "-q", "origin", "HEAD:main"]);
+        tod_test_util::copy_of_repos("workspace-with-kb", &root, |root| {
+            let (sub_remote, ws_remote) = (root.join("kb.git"), root.join("ws.git"));
+            run(&root, &["init", "-q", "--bare", "-b", "main", sub_remote.to_str().unwrap()]);
+            run(&root, &["init", "-q", "--bare", "-b", "main", ws_remote.to_str().unwrap()]);
+            let subseed = root.join("subseed");
+            run(&root, &["clone", "-q", sub_remote.to_str().unwrap(), subseed.to_str().unwrap()]);
+            std::fs::write(subseed.join("a"), "a").unwrap();
+            run(&subseed, &["add", "."]);
+            run(&subseed, &["commit", "-qm", "kb"]);
+            run(&subseed, &["push", "-q", "origin", "HEAD:main"]);
+            let seed = root.join("seed");
+            run(&root, &["clone", "-q", ws_remote.to_str().unwrap(), seed.to_str().unwrap()]);
+            run(&seed, &["submodule", "add", "-q", "../kb.git", "kb"]);
+            run(&seed, &["commit", "-qm", "ws"]);
+            run(&seed, &["push", "-q", "origin", "HEAD:main"]);
+            let work = root.join("work");
+            run(&root, &["clone", "-q", "--recurse-submodules", ws_remote.to_str().unwrap(), work.to_str().unwrap()]);
+            run(&work, &["checkout", "-q", "-b", "task/x"]);
+            run(&work.join("kb"), &["checkout", "-q", "-b", "task/x"]);
+        });
         let work = root.join("work");
-        run(&root, &["clone", "-q", "--recurse-submodules", ws_remote.to_str().unwrap(), work.to_str().unwrap()]);
-        run(&work, &["checkout", "-q", "-b", "task/x"]);
-        run(&work.join("kb"), &["checkout", "-q", "-b", "task/x"]);
         (dir, work)
     }
 

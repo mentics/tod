@@ -166,13 +166,16 @@ mod tests {
         let paths = TodPaths::discover().unwrap();
         let origin = root.join("origin.git");
         let repo = root.join("repo");
-        std::fs::create_dir_all(&origin).unwrap();
-        std::fs::create_dir_all(&repo).unwrap();
-        git(&origin, &["init", "-q", "--bare", "-b", "main"]);
-        git(&repo, &["init", "-q", "-b", "main"]);
-        git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
-        git(&repo, &["remote", "add", "origin", &origin.to_string_lossy()]);
-        git(&repo, &["push", "-q", "-u", "origin", "main"]);
+        tod_test_util::copy_of_repos("repo-and-origin", &root, |root| {
+            let (origin, repo) = (root.join("origin.git"), root.join("repo"));
+            std::fs::create_dir_all(&origin).unwrap();
+            std::fs::create_dir_all(&repo).unwrap();
+            git(&origin, &["init", "-q", "--bare", "-b", "main"]);
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+            git(&repo, &["remote", "add", "origin", &origin.to_string_lossy()]);
+            git(&repo, &["push", "-q", "-u", "origin", "main"]);
+        });
         let log = root.join("treehouse.log");
         let fake = root.join("fake-treehouse");
         std::fs::write(&fake, format!("#!/bin/sh\necho \"$@\" >> {}\nexit 0\n", log.display())).unwrap();

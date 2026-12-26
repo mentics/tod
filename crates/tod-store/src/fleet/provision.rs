@@ -4160,7 +4160,12 @@ mod tests {
     /// A clone of a bare remote, on `task/x`. (tempdir, remote, clone)
     fn unpushed_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        tod_test_util::copy_of_repos("unpushed", tmp.path(), make_unpushed);
+        let (remote, work) = (tmp.path().join("remote.git"), tmp.path().join("work"));
+        (tmp, remote, work)
+    }
+
+    fn make_unpushed(root: &Path) {
         let (remote, seed, work) = (root.join("remote.git"), root.join("seed"), root.join("work"));
         std::fs::create_dir_all(&remote).unwrap();
         std::fs::create_dir_all(&seed).unwrap();
@@ -4175,7 +4180,6 @@ mod tests {
         git(&work, &["config", "user.email", "t@example.com"]);
         git(&work, &["config", "user.name", "t"]);
         git(&work, &["checkout", "-q", "-b", "task/x"]);
-        (tmp, remote, work)
     }
 
     /// Seen live: the autopilot pushes the node's branch at every step, and a
@@ -4479,9 +4483,18 @@ mod tests {
     /// superproject's gitlink bump for it, as a merge of main on GitHub does.
     /// Returns (tmp, remote, work, ui, the commit origin's gitlink records).
     fn bumped_submodule_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf, std::path::PathBuf, String) {
-        let (tmp, remote, work) = unpushed_fixture();
-        let sub_remote = tmp.path().join("sub.git");
-        let sub_seed = tmp.path().join("subseed");
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        tod_test_util::copy_of_repos("bumped-submodule", root, make_bumped_submodule);
+        let (remote, work) = (root.join("remote.git"), root.join("work"));
+        let (ui, bumped) = (work.join("ui"), git(&root.join("other/ui"), &["rev-parse", "HEAD"]));
+        (tmp, remote, work, ui, bumped)
+    }
+
+    fn make_bumped_submodule(root: &Path) {
+        make_unpushed(root);
+        let (remote, work) = (root.join("remote.git"), root.join("work"));
+        let (sub_remote, sub_seed) = (root.join("sub.git"), root.join("subseed"));
         std::fs::create_dir_all(&sub_remote).unwrap();
         std::fs::create_dir_all(&sub_seed).unwrap();
         git(&sub_remote, &["init", "-q", "--bare", "-b", "main"]);
@@ -4491,16 +4504,16 @@ mod tests {
         commit_file(&sub_seed, "f", "1", "sub base");
         git(&sub_seed, &["remote", "add", "origin", &sub_remote.to_string_lossy()]);
         git(&sub_seed, &["push", "-q", "origin", "main"]);
-        git(&work, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", &sub_remote.to_string_lossy(), "ui"]);
+        git(&work, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", "../sub.git", "ui"]);
         git(&work, &["commit", "-q", "-m", "add ui"]);
         let ui = work.join("ui");
         git(&ui, &["config", "user.email", "t@example.com"]);
         git(&ui, &["config", "user.name", "t"]);
         git(&ui, &["checkout", "-q", "-b", "task/x"]);
         push_branches(&Workdir::host(&work)).unwrap();
-        let other = tmp.path().join("other");
+        let other = root.join("other");
         git(
-            tmp.path(),
+            root,
             &[
                 "-c",
                 "protocol.file.allow=always",
@@ -4523,8 +4536,6 @@ mod tests {
         git(&other, &["add", "ui"]);
         git(&other, &["commit", "-q", "-m", "bump ui"]);
         git(&other, &["push", "-q", "origin", "task/x"]);
-        let bumped = git(&other.join("ui"), &["rev-parse", "HEAD"]);
-        (tmp, remote, work, ui, bumped)
     }
 
     /// Gap 151 follow-up: bringing origin's branch in moved the superproject's
@@ -5062,18 +5073,19 @@ mod tests {
 
     /// A repository with a bare `origin`, one commit on main.
     fn repo_with_origin(root: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
-        let origin = root.join("origin.git");
-        let repo = root.join("repo");
-        std::fs::create_dir_all(&origin).unwrap();
-        std::fs::create_dir_all(&repo).unwrap();
-        git(&origin, &["init", "-q", "--bare", "-b", "main"]);
-        git(&repo, &["init", "-q", "-b", "main"]);
-        git(&repo, &["config", "user.email", "t@example.com"]);
-        git(&repo, &["config", "user.name", "t"]);
-        git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
-        git(&repo, &["remote", "add", "origin", &origin.to_string_lossy()]);
-        git(&repo, &["push", "-q", "-u", "origin", "main"]);
-        (repo, origin)
+        tod_test_util::copy_of_repos("repo-with-origin", root, |root| {
+            let (origin, repo) = (root.join("origin.git"), root.join("repo"));
+            std::fs::create_dir_all(&origin).unwrap();
+            std::fs::create_dir_all(&repo).unwrap();
+            git(&origin, &["init", "-q", "--bare", "-b", "main"]);
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "user.email", "t@example.com"]);
+            git(&repo, &["config", "user.name", "t"]);
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+            git(&repo, &["remote", "add", "origin", &origin.to_string_lossy()]);
+            git(&repo, &["push", "-q", "-u", "origin", "main"]);
+        });
+        (root.join("repo"), root.join("origin.git"))
     }
 
     /// A parent with Files (a worktree per node) and a child that inherits it.

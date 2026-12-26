@@ -20,6 +20,15 @@ fn root(name: &str) -> PathBuf {
     dir
 }
 
+/// [`root`] with its database already made (a copy under nextest), so the
+/// daemon does not spend seconds of CPU on every migration first.
+/// `a_client_writes_through_the_daemon_and_reads_it_back` has it make its own.
+fn root_with_db(name: &str) -> PathBuf {
+    let dir = root(name);
+    drop(tod_store::fleet::schema::open_writer_connection(&dir.join("tod.db")).unwrap());
+    dir
+}
+
 fn stop(root: &Path) {
     let _ = client::quit(root);
     let _ = std::fs::remove_dir_all(root);
@@ -66,7 +75,7 @@ fn a_client_writes_through_the_daemon_and_reads_it_back() {
 
 #[test]
 fn undo_goes_through_the_daemon() {
-    let root = root("undo");
+    let root = root_with_db("undo");
     let store = remote::open_store(&root, Some(&exe())).unwrap();
     let id = uuid::Uuid::new_v4().to_string();
     store
@@ -91,7 +100,7 @@ fn undo_goes_through_the_daemon() {
 
 #[test]
 fn redo_and_undo_of_one_entry_go_through_the_daemon_and_the_client_sees_both_stacks() {
-    let root = root("redo");
+    let root = root_with_db("redo");
     let store = remote::open_store(&root, Some(&exe())).unwrap();
     let id = uuid::Uuid::new_v4().to_string();
     store
@@ -133,7 +142,7 @@ fn redo_and_undo_of_one_entry_go_through_the_daemon_and_the_client_sees_both_sta
 
 #[test]
 fn an_agent_actor_is_not_undoable() {
-    let root = root("actor");
+    let root = root_with_db("actor");
     let store = remote::open_store(&root, Some(&exe())).unwrap();
     let id = uuid::Uuid::new_v4().to_string();
     store
@@ -154,7 +163,7 @@ fn an_agent_actor_is_not_undoable() {
 
 #[test]
 fn a_restarted_daemon_is_found_again() {
-    let root = root("restart");
+    let root = root_with_db("restart");
     let store = remote::open_store(&root, Some(&exe())).unwrap();
     assert!(client::quit(&root).unwrap());
     // The next write finds the daemon gone and starts another.
@@ -172,7 +181,7 @@ fn a_restarted_daemon_is_found_again() {
 
 #[test]
 fn the_daemon_hosts_runners_and_pushes_their_state() {
-    let root = root("runners");
+    let root = root_with_db("runners");
     // SAFETY: set before any thread of this test reads them; the daemon the
     // test starts inherits them.
     unsafe {
@@ -209,7 +218,7 @@ fn the_daemon_hosts_runners_and_pushes_their_state() {
 
 #[test]
 fn a_client_mirrors_the_daemons_undo_history() {
-    let root = root("history");
+    let root = root_with_db("history");
     let store = remote::open_store(&root, Some(&exe())).unwrap();
     let id = uuid::Uuid::new_v4().to_string();
     store
@@ -234,7 +243,7 @@ fn a_client_mirrors_the_daemons_undo_history() {
 
 #[test]
 fn the_change_feed_starts_a_stopped_daemon_again() {
-    let root = root("feed-restart");
+    let root = root_with_db("feed-restart");
     let store = remote::open_store(&root, Some(&exe())).unwrap();
     assert!(client::quit(&root).unwrap());
     // No write: the feed alone brings it back.
@@ -247,7 +256,10 @@ fn the_change_feed_starts_a_stopped_daemon_again() {
 
 #[test]
 fn a_daemon_that_cannot_start_is_reported_with_who_holds_the_store() {
-    let root = root("feed-blocked");
+    // SAFETY: the test's own process (nextest), and before it has other threads.
+    // The daemon waits this long for the lock instead of half a minute.
+    unsafe { std::env::set_var("TOD_AGENTD_TEST_STORE_WAIT_MS", "1000") };
+    let root = root_with_db("feed-blocked");
     let store = remote::open_store(&root, Some(&exe())).unwrap();
     // Take the store's lock the moment the daemon lets it go (the feed may
     // win the race and start it again first: then stop it again).
@@ -311,7 +323,7 @@ fn mock_daemon_attributes_two_review_rounds_after_the_task_can_move_on() {
     use tod_store::outline::{OutlineMutation, repos::NodeRepo};
     use uuid::Uuid;
 
-    let root = root("attribution");
+    let root = root_with_db("attribution");
     let db = root.join("tod.db");
     let node = Uuid::new_v4();
     let rounds = {
@@ -367,7 +379,7 @@ fn the_mock_daily_efficiency_pass_reads_logged_turns_and_groups_repeated_lookups
     use tod_store::session_profiles::Observation;
     use uuid::Uuid;
 
-    let root = root("efficiency");
+    let root = root_with_db("efficiency");
     let db = root.join("tod.db");
     let today = tod_store::outline::now_ms().div_euclid(DAY_MS) * DAY_MS;
     let day = today - DAY_MS;
@@ -446,7 +458,7 @@ fn mock_process_review_opens_with_ranked_patterns_and_keeps_the_cases() {
     use tod_store::settings::TodSettings;
     use uuid::Uuid;
 
-    let root = root("ranked-review");
+    let root = root_with_db("ranked-review");
     let db = root.join("tod.db");
     let checkout = root.join("checkout");
     std::fs::create_dir_all(&checkout).unwrap();
@@ -549,7 +561,7 @@ fn mock_mining_daemon_runs_the_saved_scope_and_preview_writes_nothing() {
     use tod_store::{fleet::schema, improvement_runs, outline::repos::NodeRepo};
     use uuid::Uuid;
 
-    let root = root("mine-scope");
+    let root = root_with_db("mine-scope");
     let db = root.join("tod.db");
     let selected = Uuid::new_v4();
     let other = Uuid::new_v4();
@@ -599,7 +611,7 @@ fn mock_mining_daemon_runs_the_saved_scope_and_preview_writes_nothing() {
 #[test]
 fn the_undo_stack_survives_a_daemon_restart_and_a_conflict_is_asked_over_the_protocol() {
     use tod_store::fleet::command_log::{Resolution, StepOutcome};
-    let root = root("undo-restart");
+    let root = root_with_db("undo-restart");
     let store = remote::open_store(&root, Some(&exe())).unwrap();
     let id = uuid::Uuid::new_v4().to_string();
     store.enqueue(FleetMutation::InsertTask { task: FleetTask::new(&id, "First", "first") }).unwrap();

@@ -54,13 +54,18 @@ impl GitIdentity {
 
 /// This machine's global `git config` identity, if it has both parts.
 pub fn read_local() -> Option<GitIdentity> {
+    let out = std::process::Command::new("git")
+        .args(["config", "--global", "--get-regexp", r"^user\.(name|email)$"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    // The last value of a key wins, as with `--get`.
     let get = |key: &str| {
-        std::process::Command::new("git")
-            .args(["config", "--global", "--get", key])
-            .output()
-            .ok()
-            .filter(|out| out.status.success())
-            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        text.lines()
+            .rev()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix(' '))
+            .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
     };
     Some(GitIdentity { name: get("user.name")?, email: get("user.email")? })
