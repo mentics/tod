@@ -591,6 +591,54 @@ mod tests {
         assert_eq!(*taken.lock().unwrap(), 1);
     }
 
+    /// Runs the look at the database itself: the notifier's own next one comes
+    /// only after [`MIN_INTERVAL`], so waiting a moment would prove nothing.
+    #[test]
+    fn a_post_that_commits_nothing_is_not_announced() {
+        let base = tod_test_util::scratch_dir(format!("tod-notify-quiet-{}", uuid::Uuid::new_v4()));
+        let taken = Arc::new(Mutex::new(0));
+        let server = crate::Server::with_sink(
+            crate::Config { base: base.clone(), tod_cli: "unused".into(), tod_cli_prefix: Vec::new() },
+            Box::new(crate::wakes::RelayPoker::from_env()),
+            Box::new(Flaky { status: 429, refuse: Arc::default(), taken: taken.clone() }),
+        )
+        .unwrap();
+        let post = |path: &str, body: Vec<u8>| {
+            let response = server.handle(&crate::http::Request {
+                method: "POST".into(),
+                path: format!("/users/dave/{path}"),
+                query: String::new(),
+                headers: Default::default(),
+                body,
+            });
+            assert_eq!(response.status, 200, "{path}: {}", String::from_utf8_lossy(&response.body));
+        };
+        let app = base.join("app");
+        drop(tod_store::fleet::FleetStore::open(&app).unwrap());
+        let snap = base.join("snap.db");
+        tod_store::sync::snapshot(&app.join("tod.db"), &snap).unwrap();
+        post("seed", std::fs::read(&snap).unwrap());
+        // The first look announces what is there, on the notifier's thread.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while *taken.lock().unwrap() == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        server.notifier.try_announce("dave").unwrap();
+        assert_eq!(*taken.lock().unwrap(), 1, "the seed is announced once");
+
+        post("changes", b"[]".to_vec());
+        server.notifier.try_announce("dave").unwrap();
+        assert_eq!(*taken.lock().unwrap(), 1, "nothing was committed: no second notice");
+
+        // The same look does announce a commit.
+        let task = tod_store::fleet::repos::task::FleetTask::new(uuid::Uuid::new_v4().to_string(), "A", "a");
+        let data = server.users().get("dave").unwrap();
+        data.store.enqueue(tod_store::fleet::writer::FleetMutation::InsertTask { task }).unwrap();
+        data.store.writer().flush().unwrap();
+        server.notifier.try_announce("dave").unwrap();
+        assert_eq!(*taken.lock().unwrap(), 2, "a commit is announced");
+    }
+
     #[test]
     fn a_deferred_run_waits_for_its_time() {
         let t0 = Instant::now();

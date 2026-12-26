@@ -279,12 +279,8 @@ fn a_changes_post_is_announced_on_the_users_topic() {
     assert!(topic.starts_with("tod-") && (40..=64).contains(&topic.len()), "{topics}");
     assert_eq!(topics["alerts_topic"].as_str().unwrap(), format!("{topic}-alerts"));
     assert_eq!(*sink.0.lock().unwrap(), vec![(topic.clone(), Kind::Changed)]);
-
-    // Nothing committed: no second notice.
-    assert_eq!(send(h.port, "POST", "/users/dave/changes", &[], b"[]").0, 200);
-    std::thread::sleep(std::time::Duration::from_millis(1500));
-    assert_eq!(sink.0.lock().unwrap().len(), 1);
 }
+
 #[test]
 fn github_routes_are_kept_per_user_and_checked() {
     let base = tod_test_util::scratch_dir(format!("tod-orch-routes-{}", uuid::Uuid::new_v4()));
