@@ -4187,43 +4187,73 @@ mod tests {
     /// pre-push hook, the network), which left "deciding the next step" on
     /// screen for a minute. A push now runs only when a repository's HEAD is
     /// not what its remote-tracking branch has.
-    #[test]
-    fn a_branch_already_on_the_remote_is_not_pushed_again() {
-        let (_tmp, remote, work) = unpushed_fixture();
-        let dir = Workdir::host(&work);
-        // A branch the remote lacks.
-        assert!(needs_push(&dir).unwrap());
-        push_branches(&dir).unwrap();
-        assert!(!needs_push(&dir).unwrap());
-        // A commit it lacks.
-        git(&work, &["commit", "-q", "--allow-empty", "-m", "the fix"]);
-        assert!(needs_push(&dir).unwrap());
-        push_branches(&dir).unwrap();
-        assert!(!needs_push(&dir).unwrap());
-        assert!(git(&remote, &["log", "--format=%s", "task/x"]).contains("the fix"));
-    }
-
+    ///
     /// Seen live: a submodule whose branch someone else had since added to was
     /// pushed every few seconds and refused ("fetch first") each time, though
     /// this side had nothing new for it. A repository whose commits the remote
     /// already has is left alone.
+    ///
+    /// Seen live (shepherd gap 69, ENG-2157): Reset environment refused with
+    /// "worktree kept" because a branch whose local head was an ancestor of the
+    /// remote's (behind by two, nothing of ours) was pushed and rejected
+    /// non-fast-forward. Behind-or-equal counts as already pushed; ahead or
+    /// diverged is still pushed (never forced) and refused when it cannot be.
     #[test]
-    fn a_branch_the_remote_has_moved_on_is_not_pushed_when_nothing_is_new() {
+    fn a_push_sends_only_what_the_remote_lacks_and_refuses_a_divergence() {
         let (tmp, remote, work) = unpushed_fixture();
         let dir = Workdir::host(&work);
+
+        // Step 1: a branch, then a commit, the remote lacks.
+        assert!(needs_push(&dir).unwrap(), "step 1: a branch the remote lacks");
         push_branches(&dir).unwrap();
-        // Someone else adds to the branch on the remote.
+        assert!(!needs_push(&dir).unwrap(), "step 1: the branch was pushed");
+        git(&work, &["commit", "-q", "--allow-empty", "-m", "the fix"]);
+        assert!(needs_push(&dir).unwrap(), "step 1: a commit the remote lacks");
+        push_branches(&dir).unwrap();
+        assert!(!needs_push(&dir).unwrap(), "step 1: the commit was pushed");
+        assert!(git(&remote, &["log", "--format=%s", "task/x"]).contains("the fix"), "step 1: on the remote");
+
+        // Step 2: someone else adds to the branch; our remote-tracking ref is stale.
         let other = tmp.path().join("other");
         git(tmp.path(), &["clone", "-q", "-b", "task/x", &remote.to_string_lossy(), &other.to_string_lossy()]);
         git(&other, &["config", "user.email", "o@example.com"]);
         git(&other, &["config", "user.name", "o"]);
         commit_file(&other, "f", "theirs", "theirs");
         git(&other, &["push", "-q", "origin", "task/x"]);
-        assert!(!needs_push(&dir).unwrap());
-        push_branches(&dir).expect("nothing of ours to send, so the refusal is not hit");
+        assert!(!needs_push(&dir).unwrap(), "step 2: the remote moved, nothing of ours");
+        push_branches(&dir).expect("step 2: nothing of ours to send, so the refusal is not hit");
         // A commit of ours on top of theirs-unseen is a real divergence, and is refused loudly.
         commit_file(&work, "f", "ours", "ours");
-        assert!(push_branches(&dir).is_err());
+        assert!(push_branches(&dir).is_err(), "step 2: a divergence is refused");
+        git(&work, &["reset", "-q", "--hard", "HEAD~1"]);
+
+        // Step 3: the remote's branch is further ahead of ours, and this clone has
+        // no remote-tracking ref for it (so the local refs cannot answer).
+        git(&other, &["commit", "-q", "--allow-empty", "-m", "theirs 1"]);
+        git(&other, &["commit", "-q", "--allow-empty", "-m", "theirs 2"]);
+        git(&other, &["push", "-q", "origin", "task/x"]);
+        git(&work, &["update-ref", "-d", "refs/remotes/origin/task/x"]);
+        assert!(!needs_push(&dir).unwrap(), "step 3: behind the remote: nothing of ours to send");
+        push_branches(&dir).expect("step 3: behind the remote counts as pushed");
+        ensure_work_pushed_in(&dir).expect("step 3: and so does the delete guard");
+        assert!(git(&remote, &["log", "--format=%s", "task/x"]).contains("theirs 2"), "step 3: never force-pushed");
+
+        // Step 4: equal to the remote.
+        git(&work, &["merge", "-q", "--ff-only", "origin/task/x"]);
+        assert!(!needs_push(&dir).unwrap(), "step 4: equal to the remote");
+
+        // Step 5: diverged: a commit of ours, the remote has another since.
+        commit_file(&work, "f", "ours 2", "ours 2");
+        commit_file(&other, "f", "theirs 3", "theirs 3");
+        git(&other, &["push", "-q", "origin", "task/x"]);
+        git(&work, &["update-ref", "-d", "refs/remotes/origin/task/x"]);
+        assert!(needs_push(&dir).unwrap(), "step 5: diverged still needs a push");
+        let err = format!("{:#}", push_branches(&dir).unwrap_err());
+        assert!(err.contains("has diverged from origin/task/x") && err.contains("git rebase origin/task/x"), "step 5: {err}");
+        assert!(err.contains("1 commit(s) that origin does not") && err.contains("force-with-lease"), "step 5: {err}");
+        let err = format!("{:#}", ensure_work_pushed_in(&dir).unwrap_err());
+        assert!(err.contains("ours 2") && err.contains("no remote has"), "step 5: {err}");
+        assert!(!git(&remote, &["log", "--format=%s", "task/x"]).contains("ours 2"), "step 5: never force-pushed");
     }
 
     /// Gap 151 (ENG-3417): tod's own quick-fix commit was refused as diverged
@@ -4232,14 +4262,20 @@ mod tests {
     /// The remote's merge commit is now brought in and the push goes through;
     /// a real conflict still stops with the error naming both sides, the
     /// checkout untouched, and nothing is forced.
+    ///
+    /// When origin has moved and a file it changed is edited, uncommitted, in
+    /// the checkout, git refuses the merge. That is a typed error naming the
+    /// file and the repository, never a stash or a discard, the same every time
+    /// until the file is dealt with, and a clean push once it is (gap 176).
     #[test]
-    fn origin_having_moved_is_merged_in_when_clean_and_a_conflict_still_stops() {
+    fn origin_having_moved_is_merged_in_unless_an_uncommitted_edit_or_a_conflict_stops_it() {
         let (tmp, remote, work) = unpushed_fixture();
         let dir = Workdir::host(&work);
         commit_file(&work, "a", "1", "node work");
         push_branches(&dir).unwrap();
-        // Origin's branch gets a merge commit from a side branch (as GitHub's
-        // Update branch makes), with a file the node never touched.
+
+        // Step 1: origin's branch gets a merge commit from a side branch (as
+        // GitHub's Update branch makes), with a file the node never touched.
         let other = tmp.path().join("other");
         git(tmp.path(), &["clone", "-q", "-b", "task/x", &remote.to_string_lossy(), &other.to_string_lossy()]);
         git(&other, &["config", "user.email", "o@example.com"]);
@@ -4252,81 +4288,67 @@ mod tests {
         // The node's own commit (the quick fix), made without that merge.
         commit_file(&work, "b", "fix", "quick fix");
         let mut synced = Vec::new();
-        push_branches_noting(&dir, &mut synced).expect("a clean merge is no reason to stop");
-        assert_eq!(synced.len(), 1, "{synced:?}");
-        assert!(synced[0].contains("had 2 commit(s) this checkout lacked") && synced[0].contains("merged"), "{synced:?}");
+        push_branches_noting(&dir, &mut synced).expect("step 1: a clean merge is no reason to stop");
+        assert_eq!(synced.len(), 1, "step 1: {synced:?}");
+        assert!(synced[0].contains("had 2 commit(s) this checkout lacked") && synced[0].contains("merged"), "step 1: {synced:?}");
         let log = git(&remote, &["log", "--format=%s", "task/x"]);
-        assert!(log.contains("quick fix") && log.contains("main moved") && log.contains("Merge main into task/x"), "{log}");
-        assert!(work.join("base-change").exists());
-        assert!(!needs_push(&dir).unwrap());
-        // Nothing moved since: nothing to bring in.
+        assert!(log.contains("quick fix") && log.contains("main moved") && log.contains("Merge main into task/x"), "step 1: {log}");
+        assert!(work.join("base-change").exists(), "step 1: the merge is in the checkout");
+        assert!(!needs_push(&dir).unwrap(), "step 1: pushed");
+        // Step 2: nothing moved since: nothing to bring in.
         let mut synced = Vec::new();
         push_branches_noting(&dir, &mut synced).unwrap();
-        assert!(synced.is_empty());
+        assert!(synced.is_empty(), "step 2: {synced:?}");
 
-        // A real conflict: both sides change `a`.
+        // Step 3: the merge is blocked by the agent's staged edit, left uncommitted.
         git(&other, &["pull", "-q", "--no-rebase", "--no-edit", "origin", "task/x"]);
         commit_file(&other, "a", "theirs", "their a");
         git(&other, &["push", "-q", "origin", "task/x"]);
-        commit_file(&work, "a", "ours", "our a");
-        let before = git(&work, &["rev-parse", "HEAD"]);
-        let err = format!("{:#}", push_branches(&dir).unwrap_err());
-        assert!(err.contains("has diverged from origin/task/x") && err.contains("tod never force-pushes"), "{err}");
-        assert!(err.contains("was not possible"), "{err}");
-        assert_eq!(git(&work, &["rev-parse", "HEAD"]), before, "the checkout is as it was");
-        assert!(git(&work, &["status", "--porcelain"]).is_empty(), "the merge was aborted");
-        assert!(!git(&remote, &["log", "--format=%s", "task/x"]).contains("our a"), "never force-pushed");
-    }
-
-    /// Origin has moved and a file it changed is edited, uncommitted, in the
-    /// checkout: git refuses the merge. That is a typed error naming the file
-    /// and the repository, never a stash or a discard, the same every time
-    /// until the file is dealt with, and a clean push once it is (gap 176).
-    #[test]
-    fn an_uncommitted_edit_that_blocks_the_merge_is_named_and_never_touched() {
-        let (tmp, remote, work) = unpushed_fixture();
-        let dir = Workdir::host(&work);
-        commit_file(&work, "a", "1", "node work");
-        push_branches(&dir).unwrap();
-        let other = tmp.path().join("other");
-        git(tmp.path(), &["clone", "-q", "-b", "task/x", &remote.to_string_lossy(), &other.to_string_lossy()]);
-        git(&other, &["config", "user.email", "o@example.com"]);
-        git(&other, &["config", "user.name", "o"]);
-        commit_file(&other, "a", "theirs", "their a");
-        git(&other, &["push", "-q", "origin", "task/x"]);
-        commit_file(&work, "b", "fix", "quick fix");
-        // The agent's staged edit, left uncommitted.
+        commit_file(&work, "c", "fix", "second quick fix");
         std::fs::write(work.join("a"), "stale staged edit").unwrap();
         git(&work, &["add", "a"]);
 
         for _ in 0..2 {
             let err = push_branches(&dir).unwrap_err();
-            let blocker = uncommitted_blocker(&err).expect("typed, not a divergence");
-            assert_eq!(blocker.files, vec!["a".to_string()]);
+            let blocker = uncommitted_blocker(&err).expect("step 3: typed, not a divergence");
+            assert_eq!(blocker.files, vec!["a".to_string()], "step 3");
             let text = format!("{err:#}");
-            assert!(text.contains("blocked by uncommitted changes") && text.contains("a"), "{text}");
-            assert!(text.contains("commit them or discard them") && text.contains("repository"), "{text}");
-            assert!(!is_transient_push_error(&text), "asking again changes nothing: {text}");
-            assert_eq!(std::fs::read_to_string(work.join("a")).unwrap(), "stale staged edit", "work untouched");
-            assert!(git(&work, &["status", "--porcelain"]).contains("M  a"), "still staged");
-            assert!(git(&work, &["stash", "list"]).is_empty(), "never stashed");
+            assert!(text.contains("blocked by uncommitted changes") && text.contains("a"), "step 3: {text}");
+            assert!(text.contains("commit them or discard them") && text.contains("repository"), "step 3: {text}");
+            assert!(!is_transient_push_error(&text), "step 3: asking again changes nothing: {text}");
+            assert_eq!(std::fs::read_to_string(work.join("a")).unwrap(), "stale staged edit", "step 3: work untouched");
+            assert!(git(&work, &["status", "--porcelain"]).contains("M  a"), "step 3: still staged");
+            assert!(git(&work, &["stash", "list"]).is_empty(), "step 3: never stashed");
         }
         let found = uncommitted_blockers(&dir).unwrap();
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert!(found[0].agent_note().contains("a") && found[0].agent_note().contains("commit it"), "{:?}", found[0]);
+        assert_eq!(found.len(), 1, "step 3: {found:?}");
+        assert!(found[0].agent_note().contains("a") && found[0].agent_note().contains("commit it"), "step 3: {:?}", found[0]);
 
-        // The agent judged it stale and discarded it: the merge and push go through.
+        // Step 4: the agent judged it stale and discarded it: the merge and push go through.
         git(&work, &["restore", "--staged", "--worktree", "--", "a"]);
-        assert!(uncommitted_blockers(&dir).unwrap().is_empty());
-        push_branches(&dir).expect("clean once the file is dealt with");
-        assert!(git(&remote, &["log", "--format=%s", "task/x"]).contains("their a"));
+        assert!(uncommitted_blockers(&dir).unwrap().is_empty(), "step 4: no blocker left");
+        push_branches(&dir).expect("step 4: clean once the file is dealt with");
+        assert!(git(&remote, &["log", "--format=%s", "task/x"]).contains("their a"), "step 4: merged and pushed");
+
+        // Step 5: a real conflict: both sides change `a`.
+        git(&other, &["pull", "-q", "--no-rebase", "--no-edit", "origin", "task/x"]);
+        commit_file(&other, "a", "theirs again", "their a again");
+        git(&other, &["push", "-q", "origin", "task/x"]);
+        commit_file(&work, "a", "ours", "our a");
+        let before = git(&work, &["rev-parse", "HEAD"]);
+        let err = format!("{:#}", push_branches(&dir).unwrap_err());
+        assert!(err.contains("has diverged from origin/task/x") && err.contains("tod never force-pushes"), "step 5: {err}");
+        assert!(err.contains("was not possible"), "step 5: {err}");
+        assert_eq!(git(&work, &["rev-parse", "HEAD"]), before, "step 5: the checkout is as it was");
+        assert!(git(&work, &["status", "--porcelain"]).is_empty(), "step 5: the merge was aborted");
+        assert!(!git(&remote, &["log", "--format=%s", "task/x"]).contains("our a"), "step 5: never force-pushed");
     }
 
     /// The same for a submodule (ENG-2927: the edit was staged in `flagship`):
     /// the error names the submodule's path, not the superproject.
     #[test]
     fn a_dirty_submodule_blocks_the_merge_and_is_named() {
-        let tmp = tempfile::tempdir().unwrap();
+        let (tmp, work) = cloned_with_submodule();
         let root = tmp.path();
         let git = |d: &Path, args: &[&str]| {
             let mut all = vec!["-c", "protocol.file.allow=always"];
@@ -4336,33 +4358,9 @@ mod tests {
         let ident = |d: &Path| {
             git(d, &["config", "user.email", "t@example.com"]);
             git(d, &["config", "user.name", "t"]);
-            git(d, &["config", "protocol.file.allow", "always"]);
         };
         let sub_origin = root.join("sub.git");
-        let sub_seed = root.join("sub-seed");
-        let parent_origin = root.join("parent.git");
-        let parent_seed = root.join("parent-seed");
-        let work = root.join("work");
-        for d in [&sub_origin, &sub_seed, &parent_origin, &parent_seed] {
-            std::fs::create_dir_all(d).unwrap();
-        }
-        git(&sub_origin, &["init", "-q", "--bare", "-b", "main"]);
-        git(&sub_seed, &["init", "-q", "-b", "main"]);
-        ident(&sub_seed);
-        git(&sub_seed, &["commit", "-q", "--allow-empty", "-m", "a"]);
-        git(&sub_seed, &["remote", "add", "origin", &sub_origin.to_string_lossy()]);
-        git(&sub_seed, &["push", "-q", "origin", "main"]);
-        git(&parent_origin, &["init", "-q", "--bare", "-b", "main"]);
-        git(&parent_seed, &["init", "-q", "-b", "main"]);
-        ident(&parent_seed);
-        git(&parent_seed, &["submodule", "add", "-q", &sub_origin.to_string_lossy(), "flagship"]);
-        git(&parent_seed, &["commit", "-q", "-m", "add flagship"]);
-        git(&parent_seed, &["remote", "add", "origin", &parent_origin.to_string_lossy()]);
-        git(&parent_seed, &["push", "-q", "origin", "main"]);
-        git(root, &["clone", "-q", "--recurse-submodules", &parent_origin.to_string_lossy(), &work.to_string_lossy()]);
-        ident(&work);
         let sub = work.join("flagship");
-        ident(&sub);
         git(&work, &["checkout", "-q", "-b", "task/x"]);
         git(&sub, &["checkout", "-q", "-b", "task/x"]);
         commit_file(&sub, "part_matching.py", "1", "agent work");
@@ -4391,72 +4389,15 @@ mod tests {
         assert_eq!(std::fs::read_to_string(sub.join("part_matching.py")).unwrap(), "stale staged");
     }
 
-    /// Seen live (shepherd gap 69, ENG-2157): Reset environment refused with
-    /// "worktree kept" because a branch whose local head was an ancestor of the
-    /// remote's (behind by two, nothing of ours) was pushed and rejected
-    /// non-fast-forward. Behind-or-equal counts as already pushed; ahead or
-    /// diverged is still pushed (never forced) and refused when it cannot be.
-    #[test]
-    fn a_branch_behind_its_remote_counts_as_pushed_and_a_diverged_one_is_refused() {
-        let (tmp, remote, work) = unpushed_fixture();
-        let dir = Workdir::host(&work);
-        git(&work, &["commit", "-q", "--allow-empty", "-m", "ours"]);
-        // The remote's branch is two commits ahead of ours, and this clone has
-        // no remote-tracking ref for it (so the local refs cannot answer).
-        let other = tmp.path().join("other");
-        git(&work, &["push", "-q", "origin", "task/x"]);
-        git(tmp.path(), &["clone", "-q", "-b", "task/x", &remote.to_string_lossy(), &other.to_string_lossy()]);
-        git(&other, &["config", "user.email", "o@example.com"]);
-        git(&other, &["config", "user.name", "o"]);
-        git(&other, &["commit", "-q", "--allow-empty", "-m", "theirs 1"]);
-        git(&other, &["commit", "-q", "--allow-empty", "-m", "theirs 2"]);
-        git(&other, &["push", "-q", "origin", "task/x"]);
-        git(&work, &["update-ref", "-d", "refs/remotes/origin/task/x"]);
-        assert!(!needs_push(&dir).unwrap(), "behind the remote: nothing of ours to send");
-        push_branches(&dir).expect("behind the remote counts as pushed");
-        ensure_work_pushed_in(&dir).expect("and so does the delete guard");
-        assert!(git(&remote, &["log", "--format=%s", "task/x"]).contains("theirs 2"), "never force-pushed");
-        // Equal to the remote.
-        git(&work, &["merge", "-q", "--ff-only", "origin/task/x"]);
-        assert!(!needs_push(&dir).unwrap());
-        // Diverged: a commit of ours, the remote has another since.
-        commit_file(&work, "f", "ours 2", "ours 2");
-        commit_file(&other, "f", "theirs 3", "theirs 3");
-        git(&other, &["push", "-q", "origin", "task/x"]);
-        git(&work, &["update-ref", "-d", "refs/remotes/origin/task/x"]);
-        assert!(needs_push(&dir).unwrap());
-        let err = format!("{:#}", push_branches(&dir).unwrap_err());
-        assert!(err.contains("has diverged from origin/task/x") && err.contains("git rebase origin/task/x"), "{err}");
-        assert!(err.contains("1 commit(s) that origin does not") && err.contains("force-with-lease"), "{err}");
-        let err = format!("{:#}", ensure_work_pushed_in(&dir).unwrap_err());
-        assert!(err.contains("ours 2") && err.contains("no remote has"), "{err}");
-        assert!(!git(&remote, &["log", "--format=%s", "task/x"]).contains("ours 2"), "never force-pushed");
-    }
-
     /// The same for a submodule's branch, the case seen live (the `ui`
     /// submodule): the checkout's own branch is pushed, the submodule's is
     /// behind its remote and counts as pushed; once it has a commit of its own
     /// on top of a moved remote the whole push is refused.
     #[test]
     fn a_submodule_branch_behind_its_remote_counts_as_pushed() {
-        let (tmp, _remote, work) = unpushed_fixture();
-        let sub_remote = tmp.path().join("sub.git");
+        let (tmp, _remote, work) = unpushed_with_submodule();
         let sub_seed = tmp.path().join("subseed");
-        std::fs::create_dir_all(&sub_remote).unwrap();
-        std::fs::create_dir_all(&sub_seed).unwrap();
-        git(&sub_remote, &["init", "-q", "--bare", "-b", "main"]);
-        git(&sub_seed, &["init", "-q", "-b", "main"]);
-        git(&sub_seed, &["config", "user.email", "t@example.com"]);
-        git(&sub_seed, &["config", "user.name", "t"]);
-        git(&sub_seed, &["commit", "-q", "--allow-empty", "-m", "sub base"]);
-        git(&sub_seed, &["remote", "add", "origin", &sub_remote.to_string_lossy()]);
-        git(&sub_seed, &["push", "-q", "origin", "main"]);
-        git(&work, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", &sub_remote.to_string_lossy(), "ui"]);
-        git(&work, &["commit", "-q", "-m", "add ui"]);
-        let ui = work.join("ui");
-        git(&ui, &["config", "user.email", "t@example.com"]);
-        git(&ui, &["config", "user.name", "t"]);
-        git(&ui, &["checkout", "-q", "-b", "task/x"]);
+        let ui = work.join("kb");
         let dir = Workdir::host(&work);
         push_branches(&dir).unwrap();
         // The submodule's remote branch moves two ahead; the clone never sees it.
@@ -4599,75 +4540,73 @@ mod tests {
     }
 
     /// Gap 155: a submodule carrying the node's own newer commit, ahead of the
-    /// recorded gitlink and not yet recorded, is left alone by the sync.
-    #[test]
-    fn a_submodule_ahead_of_the_recorded_commit_is_left_alone_by_the_sync() {
-        let (_tmp, _remote, work, ui, _bumped) = bumped_submodule_fixture();
-        commit_file(&ui, "mine", "m", "ui ours");
-        let head = git(&ui, &["rev-parse", "HEAD"]);
-        sync_submodules_to_recorded(&Workdir::host(&work)).unwrap();
-        assert_eq!(git(&ui, &["rev-parse", "HEAD"]), head);
-        assert!(ui.join("mine").exists());
-    }
-
-    /// The submodule has commits of its own while origin bumped it: its own
+    /// recorded gitlink and not yet recorded, is left alone by the sync. And
+    /// when the submodule has commits of its own while origin bumped it, its own
     /// merge of origin's branch brings the recorded commit in first, and the
     /// working tree is left on that merge.
     #[test]
-    fn a_submodule_with_its_own_commits_and_an_origin_bump_keeps_both() {
+    fn a_submodule_ahead_of_the_record_is_left_alone_and_an_origin_bump_is_merged_with_it() {
         let (_tmp, _remote, work, ui, bumped) = bumped_submodule_fixture();
         let dir = Workdir::host(&work);
         commit_file(&ui, "mine", "m", "ui ours");
+
+        // Step 1: ahead of the record: the sync leaves it alone.
+        let head = git(&ui, &["rev-parse", "HEAD"]);
+        sync_submodules_to_recorded(&dir).unwrap();
+        assert_eq!(git(&ui, &["rev-parse", "HEAD"]), head, "step 1: left alone");
+        assert!(ui.join("mine").exists(), "step 1: its file is still there");
+
+        // Step 2: the push brings in origin's bump: both are kept.
         commit_file(&work, "q", "fix", "quick fix");
         push_branches(&dir).unwrap();
         let head = git(&ui, &["rev-parse", "HEAD"]);
         let ok = Command::new("git").arg("-C").arg(&ui).args(["merge-base", "--is-ancestor", &bumped, &head]).status().unwrap();
-        assert!(ok.success(), "the submodule holds origin's bump and its own commit");
-        assert!(ui.join("mine").exists() && ui.join("f2").exists());
+        assert!(ok.success(), "step 2: the submodule holds origin's bump and its own commit");
+        assert!(ui.join("mine").exists() && ui.join("f2").exists(), "step 2: both files");
         git(&work, &["add", "-A"]);
         git(&work, &["commit", "-q", "--allow-empty", "-m", "next"]);
-        assert!(git(&work, &["ls-tree", "HEAD", "ui"]).contains(&head), "the superproject records the merged commit");
-        assert!(git(&work, &["status", "--porcelain"]).is_empty());
+        assert!(git(&work, &["ls-tree", "HEAD", "ui"]).contains(&head), "step 2: the superproject records the merged commit");
+        assert!(git(&work, &["status", "--porcelain"]).is_empty(), "step 2: clean");
     }
 
     /// ENG-3055: the node's submodule has a commit of its own and the merged
     /// superproject records another commit (origin's bump), neither containing
     /// the other. The sync merges the recorded commit into the node's submodule
-    /// branch instead of stopping the run, and the push then goes through.
+    /// branch instead of stopping the run, and the push then goes through. With
+    /// a conflict, nothing is lost or left half-merged, and the error says the
+    /// agent resolves it.
     #[test]
-    fn a_diverged_submodule_gets_the_recorded_commit_merged_in() {
+    fn a_diverged_submodule_is_aborted_on_a_conflict_and_otherwise_gets_the_recorded_commit_merged_in() {
         let (_tmp, _remote, work, ui, bumped) = bumped_submodule_fixture();
-        commit_file(&ui, "mine", "m", "ui ours");
+        let old = git(&ui, &["rev-parse", "HEAD"]);
+
+        // Step 1: a conflicting commit of the submodule's own.
+        commit_file(&ui, "f2", "different", "ui ours");
         git(&work, &["fetch", "-q", "--no-recurse-submodules", "origin"]);
         git(&work, &["merge", "-q", "--no-edit", "origin/task/x"]);
-        assert_eq!(git(&work, &["rev-parse", "HEAD:ui"]), bumped);
+        assert_eq!(git(&work, &["rev-parse", "HEAD:ui"]), bumped, "step 1: the bump is recorded");
+        let ours = git(&ui, &["rev-parse", "HEAD"]);
+        let err = format!("{:#}", sync_submodules_to_recorded(&Workdir::host(&work)).unwrap_err());
+        assert!(err.contains("conflicts") && err.contains("The agent resolves it"), "step 1: {err}");
+        assert_eq!(git(&ui, &["rev-parse", "HEAD"]), ours, "step 1: nothing lost");
+        assert!(git(&ui, &["status", "--porcelain"]).is_empty(), "step 1: the merge was aborted");
+
+        // Step 2: a commit of its own that merges cleanly.
+        git(&ui, &["reset", "-q", "--hard", "HEAD~1"]);
+        assert_eq!(git(&ui, &["rev-parse", "HEAD"]), old, "step 2: back where the fixture left it");
+        commit_file(&ui, "mine", "m", "ui ours");
+        assert_eq!(git(&work, &["rev-parse", "HEAD:ui"]), bumped, "step 2: the bump is recorded");
         let ours = git(&ui, &["rev-parse", "HEAD"]);
         let out = Command::new("git").arg("-C").arg(&ui).args(["merge-base", "--is-ancestor", &bumped, &ours]).status().unwrap();
-        assert!(!out.success(), "precondition: neither contains the other");
+        assert!(!out.success(), "step 2 precondition: neither contains the other");
         sync_submodules_to_recorded(&Workdir::host(&work)).unwrap();
         let head = git(&ui, &["rev-parse", "HEAD"]);
         for ancestor in [&bumped, &ours] {
             let ok = Command::new("git").arg("-C").arg(&ui).args(["merge-base", "--is-ancestor", ancestor, &head]).status().unwrap();
-            assert!(ok.success(), "{ancestor} is in the merged submodule branch");
+            assert!(ok.success(), "step 2: {ancestor} is in the merged submodule branch");
         }
         push_branches(&Workdir::host(&work)).unwrap();
-        assert_eq!(git(&ui, &["rev-parse", "origin/task/x"]), head, "the merge was pushed");
-    }
-
-    /// The same divergence with a conflict: nothing is lost or left half-merged,
-    /// and the error says the agent resolves it.
-    #[test]
-    fn a_diverged_submodule_that_conflicts_is_aborted_and_named_as_agent_work() {
-        let (_tmp, _remote, work, ui, bumped) = bumped_submodule_fixture();
-        commit_file(&ui, "f2", "different", "ui ours");
-        git(&work, &["fetch", "-q", "--no-recurse-submodules", "origin"]);
-        git(&work, &["merge", "-q", "--no-edit", "origin/task/x"]);
-        assert_eq!(git(&work, &["rev-parse", "HEAD:ui"]), bumped);
-        let ours = git(&ui, &["rev-parse", "HEAD"]);
-        let err = format!("{:#}", sync_submodules_to_recorded(&Workdir::host(&work)).unwrap_err());
-        assert!(err.contains("conflicts") && err.contains("The agent resolves it"), "{err}");
-        assert_eq!(git(&ui, &["rev-parse", "HEAD"]), ours);
-        assert!(git(&ui, &["status", "--porcelain"]).is_empty(), "the merge was aborted");
+        assert_eq!(git(&ui, &["rev-parse", "origin/task/x"]), head, "step 2: the merge was pushed");
     }
 
     /// Gap 71: a submodule with no `origin` at all, at the commit the
@@ -4675,24 +4614,8 @@ mod tests {
     /// does not stop the push; one with a commit beyond that does, naming it.
     #[test]
     fn a_submodule_with_no_origin_stops_the_push_only_when_it_holds_work() {
-        let (tmp, _remote, work) = unpushed_fixture();
-        let sub_remote = tmp.path().join("sub.git");
-        let sub_seed = tmp.path().join("subseed");
-        std::fs::create_dir_all(&sub_remote).unwrap();
-        std::fs::create_dir_all(&sub_seed).unwrap();
-        git(&sub_remote, &["init", "-q", "--bare", "-b", "main"]);
-        git(&sub_seed, &["init", "-q", "-b", "main"]);
-        git(&sub_seed, &["config", "user.email", "t@example.com"]);
-        git(&sub_seed, &["config", "user.name", "t"]);
-        git(&sub_seed, &["commit", "-q", "--allow-empty", "-m", "sub base"]);
-        git(&sub_seed, &["remote", "add", "origin", &sub_remote.to_string_lossy()]);
-        git(&sub_seed, &["push", "-q", "origin", "main"]);
-        git(&work, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", &sub_remote.to_string_lossy(), "ui"]);
-        git(&work, &["commit", "-q", "-m", "add ui"]);
-        let ui = work.join("ui");
-        git(&ui, &["config", "user.email", "t@example.com"]);
-        git(&ui, &["config", "user.name", "t"]);
-        git(&ui, &["checkout", "-q", "-b", "task/x"]);
+        let (_tmp, _remote, work) = unpushed_with_submodule();
+        let ui = work.join("kb");
         let dir = Workdir::host(&work);
         push_branches(&dir).unwrap();
         git(&ui, &["remote", "remove", "origin"]);
@@ -4746,69 +4669,86 @@ mod tests {
 
     /// Seen live (ENG-2287): commits that only a sandbox had went with the
     /// sandbox. Deleting one must push them first.
-    #[test]
-    fn commits_only_the_checkout_has_are_pushed_before_a_delete() {
-        let (_tmp, remote, work) = unpushed_fixture();
-        let dir = Workdir::host(&work);
-        assert!(unpushed_commits(&dir).unwrap().is_empty());
-        ensure_work_pushed_in(&dir).unwrap();
-        git(&work, &["commit", "-q", "--allow-empty", "-m", "the fix"]);
-        let found = unpushed_commits(&dir).unwrap();
-        assert_eq!((found[0].repo.as_str(), found[0].count), (".", 1), "{found:?}");
-        assert!(found[0].newest[0].ends_with("the fix"));
-        ensure_work_pushed_in(&dir).unwrap();
-        assert!(unpushed_commits(&dir).unwrap().is_empty());
-        assert!(git(&remote, &["log", "--format=%s", "task/x"]).contains("the fix"));
-    }
-
+    ///
     /// The guard every node-sandbox delete shares (Files location removal,
     /// recreating for credentials, the upgrade, the menu's delete through
     /// `ensure_work_pushed`, orphans), against a local repository standing in
     /// for the sandbox's checkout.
+    ///
+    /// An expiring sandbox still runs (and holds its work) until its TTL ends:
+    /// the guard inspects it, pushing what it can and refusing when it cannot
+    /// look. Only the states that are certainly past running pass.
+    ///
+    /// A live sandbox labelled as the node's but not recorded in its location
+    /// (the `ReplaceFailed` case of `choose_sandbox`) holding commits no remote
+    /// has is refused by the guard `choose_sandbox` now runs, not replaced.
     #[test]
-    fn the_shared_guard_pushes_commits_and_passes_only_what_has_nothing_to_inspect() {
+    fn the_shared_delete_guard_pushes_what_it_can_and_refuses_what_it_cannot() {
         let (_tmp, remote, work) = unpushed_fixture();
+        let dir = Workdir::host(&work);
+
+        // Step 1: the guard's own push of a checkout's commits.
+        assert!(unpushed_commits(&dir).unwrap().is_empty(), "step 1: nothing unpushed");
+        ensure_work_pushed_in(&dir).unwrap();
         git(&work, &["commit", "-q", "--allow-empty", "-m", "the fix"]);
+        let found = unpushed_commits(&dir).unwrap();
+        assert_eq!((found[0].repo.as_str(), found[0].count), (".", 1), "step 1: {found:?}");
+        assert!(found[0].newest[0].ends_with("the fix"), "step 1: {found:?}");
+        ensure_work_pushed_in(&dir).unwrap();
+        assert!(unpushed_commits(&dir).unwrap().is_empty(), "step 1: pushed");
+        assert!(git(&remote, &["log", "--format=%s", "task/x"]).contains("the fix"), "step 1: on the remote");
+
+        // Step 2: a live sandbox's commits are pushed; a gone one is not asked for.
+        git(&work, &["commit", "-q", "--allow-empty", "-m", "the guard's work"]);
         let live = info("node-x", "DEPLOYED");
         secure_sandbox_commits_with(Some(&live), "node-x", Uncommitted::Refuse, || Ok(vec![Workdir::host(&work)])).unwrap();
-        assert!(git(&remote, &["log", "--format=%s", "task/x"]).contains("the fix"));
-
+        assert!(git(&remote, &["log", "--format=%s", "task/x"]).contains("the guard's work"), "step 2: pushed by the guard");
         // Blaxel has none, or it is dead: nothing to inspect, the checkout is never asked for.
         for gone in [None, Some(info("node-x", "FAILED")), Some(info("node-x", "TERMINATED"))] {
             git(&work, &["commit", "-q", "--allow-empty", "-m", "unreachable"]);
-            secure_sandbox_commits_with(gone.as_ref(), "node-x", Uncommitted::Refuse, || panic!("a dead sandbox was inspected")).unwrap();
+            secure_sandbox_commits_with(gone.as_ref(), "node-x", Uncommitted::Refuse, || panic!("step 2: a dead sandbox was inspected")).unwrap();
         }
         // A live one whose checkout cannot be found is refused, not passed.
         let err = secure_sandbox_commits_with(Some(&live), "node-x", Uncommitted::Refuse, || bail!("relay does not answer")).unwrap_err();
         let err = format!("{err:#}");
-        assert!(err.contains("was not deleted") && err.contains("relay does not answer"), "{err}");
+        assert!(err.contains("was not deleted") && err.contains("relay does not answer"), "step 2: {err}");
+
+        // Step 3: expiring is inspected; past states are past inspection.
+        git(&work, &["commit", "-q", "--allow-empty", "-m", "the expiring work"]);
+        for expiring in [info("node-x", "EXPIRING"), info_in_state("node-x", "DEPLOYED", "EXPIRING")] {
+            assert!(super::sandbox::dead_reason(&expiring).is_some(), "step 3");
+            assert!(!super::sandbox::is_past_inspection(&expiring), "step 3");
+            let err = secure_sandbox_commits_with(Some(&expiring), "node-x", Uncommitted::Refuse, || bail!("relay does not answer")).unwrap_err();
+            assert!(format!("{err:#}").contains("relay does not answer"), "step 3: {err:#}");
+            secure_sandbox_commits_with(Some(&expiring), "node-x", Uncommitted::Refuse, || Ok(vec![Workdir::host(&work)])).unwrap();
+        }
+        assert!(git(&remote, &["log", "--format=%s", "task/x"]).contains("the expiring work"), "step 3: pushed");
+        for past in ["FAILED", "TERMINATED", "DELETING", "DELETED", "EXPIRED"] {
+            assert!(super::sandbox::is_past_inspection(&info("node-x", past)), "step 3: {past}");
+            assert!(super::sandbox::is_past_inspection(&info_in_state("node-x", "DEPLOYED", past)), "step 3: {past}");
+        }
+
+        // Step 4: a live sandbox the location does not record, whose commits
+        // cannot be pushed, is refused.
+        let mut unrecorded = info("tod-x-abc123", "DEPLOYED");
+        unrecorded.labels = vec![("tod-kind".into(), "node".into()), ("tod-node".into(), "node-1".into())];
+        assert_eq!(decide_name("tod-x-abc123", "node-1", &[], Some(&unrecorded)), NameDecision::ReplaceFailed, "step 4");
+        git(&work, &["remote", "set-url", "origin", "/nonexistent/remote.git"]);
+        git(&work, &["commit", "-q", "--allow-empty", "-m", "the implementation"]);
+        let err = secure_sandbox_commits_with(Some(&unrecorded), "tod-x-abc123", Uncommitted::Refuse, || Ok(vec![Workdir::host(&work)])).unwrap_err();
+        let err = format!("{err:#}");
+        assert!(err.contains("the implementation") && err.contains("was not deleted"), "step 4: {err}");
+        assert!(!git(&remote, &["log", "--format=%s", "--all"]).contains("the implementation"), "step 4: not on the remote");
+
+        // Step 5: the push check itself refuses, naming the commits.
+        let err = format!("{:#}", ensure_work_pushed_in(&dir).unwrap_err());
+        assert!(err.contains("the implementation") && err.contains("no remote has") && err.contains("pushing failed"), "step 5: {err}");
     }
 
     fn info_in_state(name: &str, status: &str, state: &str) -> tod_sandbox::blaxel::SandboxInfo {
         let mut i = info(name, status);
         i.state = Some(state.into());
         i
-    }
-
-    /// An expiring sandbox still runs (and holds its work) until its TTL
-    /// ends: the guard inspects it, pushing what it can and refusing when it
-    /// cannot look. Only the states that are certainly past running pass.
-    #[test]
-    fn an_expiring_sandbox_is_inspected_not_passed() {
-        let (_tmp, remote, work) = unpushed_fixture();
-        git(&work, &["commit", "-q", "--allow-empty", "-m", "the fix"]);
-        for expiring in [info("node-x", "EXPIRING"), info_in_state("node-x", "DEPLOYED", "EXPIRING")] {
-            assert!(super::sandbox::dead_reason(&expiring).is_some());
-            assert!(!super::sandbox::is_past_inspection(&expiring));
-            let err = secure_sandbox_commits_with(Some(&expiring), "node-x", Uncommitted::Refuse, || bail!("relay does not answer")).unwrap_err();
-            assert!(format!("{err:#}").contains("relay does not answer"), "{err:#}");
-            secure_sandbox_commits_with(Some(&expiring), "node-x", Uncommitted::Refuse, || Ok(vec![Workdir::host(&work)])).unwrap();
-        }
-        assert!(git(&remote, &["log", "--format=%s", "task/x"]).contains("the fix"));
-        for past in ["FAILED", "TERMINATED", "DELETING", "DELETED", "EXPIRED"] {
-            assert!(super::sandbox::is_past_inspection(&info("node-x", past)), "{past}");
-            assert!(super::sandbox::is_past_inspection(&info_in_state("node-x", "DEPLOYED", past)), "{past}");
-        }
     }
 
     /// Without a location the checkout is unknown: every checkout the sandbox
@@ -4824,25 +4764,10 @@ mod tests {
             Ok(vec![Workdir::host(&clean), Workdir::host(&dirty)])
         })
         .unwrap_err();
-        assert!(format!("{err:#}").contains("work in the other checkout"), "{err:#}");
-    }
-
-    /// A live sandbox labelled as the node's but not recorded in its location
-    /// (the `ReplaceFailed` case of `choose_sandbox`) holding commits no
-    /// remote has is refused by the guard `choose_sandbox` now runs, not
-    /// replaced.
-    #[test]
-    fn a_live_unrecorded_sandbox_with_unpushed_commits_is_refused_not_replaced() {
-        let mut live = info("tod-x-abc123", "DEPLOYED");
-        live.labels = vec![("tod-kind".into(), "node".into()), ("tod-node".into(), "node-1".into())];
-        assert_eq!(decide_name("tod-x-abc123", "node-1", &[], Some(&live)), NameDecision::ReplaceFailed);
-        let (_tmp, remote, work) = unpushed_fixture();
-        git(&work, &["remote", "set-url", "origin", "/nonexistent/remote.git"]);
-        git(&work, &["commit", "-q", "--allow-empty", "-m", "the implementation"]);
-        let err = secure_sandbox_commits_with(Some(&live), "tod-x-abc123", Uncommitted::Refuse, || Ok(vec![Workdir::host(&work)])).unwrap_err();
         let err = format!("{err:#}");
-        assert!(err.contains("the implementation") && err.contains("was not deleted"), "{err}");
-        assert!(!git(&remote, &["log", "--format=%s", "--all"]).contains("the implementation"));
+        assert!(err.contains("work in the other checkout"), "{err}");
+        // A commit on a branch that is not checked out is named with its repository.
+        assert!(err.contains("1 commit(s) in .") && err.contains("node-x was not deleted"), "{err}");
     }
 
     /// A location with no repository recorded has no directory to check:
@@ -4953,35 +4878,9 @@ mod tests {
     }
 
     #[test]
-    fn the_shared_guard_refuses_a_commit_on_a_branch_that_is_not_checked_out() {
-        let (_tmp, _remote, work) = unpushed_fixture();
-        git(&work, &["checkout", "-q", "-b", "scratch"]);
-        git(&work, &["commit", "-q", "--allow-empty", "-m", "side work"]);
-        git(&work, &["checkout", "-q", "task/x"]);
-        let err = secure_sandbox_commits_with(Some(&info("node-x", "DEPLOYED")), "node-x", Uncommitted::Refuse, || Ok(vec![Workdir::host(&work)]))
-            .unwrap_err();
-        let err = format!("{err:#}");
-        assert!(err.contains("side work") && err.contains("1 commit(s) in .") && err.contains("node-x was not deleted"), "{err}");
-    }
-
-    #[test]
     fn the_shared_guard_refuses_a_commit_in_a_submodule_left_on_a_detached_head() {
-        let (tmp, _remote, work) = unpushed_fixture();
-        let (sub_remote, sub_seed) = (tmp.path().join("sub.git"), tmp.path().join("subseed"));
-        std::fs::create_dir_all(&sub_remote).unwrap();
-        std::fs::create_dir_all(&sub_seed).unwrap();
-        git(&sub_remote, &["init", "-q", "--bare", "-b", "main"]);
-        git(&sub_seed, &["init", "-q", "-b", "main"]);
-        git(&sub_seed, &["config", "user.email", "t@example.com"]);
-        git(&sub_seed, &["config", "user.name", "t"]);
-        git(&sub_seed, &["commit", "-q", "--allow-empty", "-m", "sub base"]);
-        git(&sub_seed, &["remote", "add", "origin", &sub_remote.to_string_lossy()]);
-        git(&sub_seed, &["push", "-q", "origin", "main"]);
-        git(&work, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", &sub_remote.to_string_lossy(), "kb"]);
-        git(&work, &["commit", "-q", "-m", "add kb"]);
+        let (_tmp, _remote, work) = unpushed_with_submodule();
         let kb = work.join("kb");
-        git(&kb, &["config", "user.email", "t@example.com"]);
-        git(&kb, &["config", "user.name", "t"]);
         git(&kb, &["checkout", "-q", "--detach"]);
         git(&kb, &["commit", "-q", "--allow-empty", "-m", "detached work"]);
         let err = secure_sandbox_commits_with(Some(&info("node-x", "DEPLOYED")), "node-x", Uncommitted::Refuse, || Ok(vec![Workdir::host(&work)]))
@@ -4990,21 +4889,12 @@ mod tests {
         assert!(err.contains("kb") && err.contains("detached work") && err.contains("no remote has"), "{err}");
     }
 
-    #[test]
-    fn commits_that_cannot_be_pushed_refuse_the_delete_naming_them() {
-        let (_tmp, _remote, work) = unpushed_fixture();
-        git(&work, &["commit", "-q", "--allow-empty", "-m", "the fix"]);
-        git(&work, &["remote", "set-url", "origin", "/nonexistent/remote.git"]);
-        let err = format!("{:#}", ensure_work_pushed_in(&Workdir::host(&work)).unwrap_err());
-        assert!(err.contains("the fix") && err.contains("no remote has") && err.contains("pushing failed"), "{err}");
-    }
-
     /// A merge of the base brings in a submodule commit that was never
     /// fetched (tod fetches without recursing); the push must fetch it, not
     /// die with "bad object", and must refuse a commit that exists nowhere.
     #[test]
     fn push_fetches_a_submodule_commit_the_merge_brought_in() {
-        let tmp = tempfile::tempdir().unwrap();
+        let (tmp, work) = cloned_with_submodule();
         let root = tmp.path();
         // Local submodule clones are refused unless a call allows them.
         let git = |d: &Path, args: &[&str]| {
@@ -5012,51 +4902,24 @@ mod tests {
             all.extend_from_slice(args);
             git(d, &all)
         };
-        let sub_origin = root.join("sub.git");
-        let sub_seed = root.join("sub-seed");
-        let parent_origin = root.join("parent.git");
-        let parent_seed = root.join("parent-seed");
-        let work = root.join("work");
-        for d in [&sub_origin, &sub_seed, &parent_origin, &parent_seed] {
-            std::fs::create_dir_all(d).unwrap();
-        }
-        let ident = |d: &Path| {
-            git(d, &["config", "user.email", "t@example.com"]);
-            git(d, &["config", "user.name", "t"]);
-            git(d, &["config", "protocol.file.allow", "always"]);
-        };
-        git(&sub_origin, &["init", "-q", "--bare", "-b", "main"]);
-        git(&sub_seed, &["init", "-q", "-b", "main"]);
-        ident(&sub_seed);
-        git(&sub_seed, &["commit", "-q", "--allow-empty", "-m", "a"]);
-        git(&sub_seed, &["remote", "add", "origin", &sub_origin.to_string_lossy()]);
-        git(&sub_seed, &["push", "-q", "origin", "main"]);
-        git(&parent_origin, &["init", "-q", "--bare", "-b", "main"]);
-        git(&parent_seed, &["init", "-q", "-b", "main"]);
-        ident(&parent_seed);
-        git(&parent_seed, &["submodule", "add", "-q", &sub_origin.to_string_lossy(), "infra"]);
-        git(&parent_seed, &["commit", "-q", "-m", "add infra"]);
-        git(&parent_seed, &["remote", "add", "origin", &parent_origin.to_string_lossy()]);
-        git(&parent_seed, &["push", "-q", "origin", "main"]);
-        git(root, &["clone", "-q", "--recurse-submodules",
-            &parent_origin.to_string_lossy(), &work.to_string_lossy()]);
-        ident(&work);
-        git(&work.join("infra"), &["config", "protocol.file.allow", "always"]);
+        let (sub_seed, parent_origin, parent_seed) =
+            (root.join("sub-seed"), root.join("parent.git"), root.join("parent-seed"));
+        git(&work.join("flagship"), &["config", "protocol.file.allow", "always"]);
         git(&work, &["checkout", "-q", "-b", "task/x"]);
-        // Someone else bumps infra on main.
+        // Someone else bumps flagship on main.
         git(&sub_seed, &["commit", "-q", "--allow-empty", "-m", "b"]);
         git(&sub_seed, &["push", "-q", "origin", "main"]);
-        git(&parent_seed.join("infra"), &["fetch", "-q", "origin"]);
-        git(&parent_seed.join("infra"), &["checkout", "-q", "origin/main"]);
-        git(&parent_seed, &["commit", "-q", "-am", "bump infra"]);
+        git(&parent_seed.join("flagship"), &["fetch", "-q", "origin"]);
+        git(&parent_seed.join("flagship"), &["checkout", "-q", "origin/main"]);
+        git(&parent_seed, &["commit", "-q", "-am", "bump flagship"]);
         git(&parent_seed, &["push", "-q", "origin", "main"]);
         // The node merges the base without fetching submodules.
         git(&work, &["fetch", "-q", "--no-recurse-submodules", "origin"]);
         git(&work, &["merge", "-q", "--no-edit", "origin/main"]);
         git(&work, &["config", "push.recurseSubmodules", "check"]);
-        let bumped = git(&work, &["rev-parse", "HEAD:infra"]);
+        let bumped = git(&work, &["rev-parse", "HEAD:flagship"]);
         assert!(
-            Command::new("git").arg("-C").arg(work.join("infra")).args(["cat-file", "-e", &bumped])
+            Command::new("git").arg("-C").arg(work.join("flagship")).args(["cat-file", "-e", &bumped])
                 .output().unwrap().status.code() != Some(0),
             "precondition: the bumped commit is not fetched"
         );
@@ -5065,10 +4928,84 @@ mod tests {
 
         // A commit that exists nowhere is an error naming the submodule.
         git(&work, &["update-index", "--add", "--cacheinfo",
-            "160000,1111111111111111111111111111111111111111,infra"]);
+            "160000,1111111111111111111111111111111111111111,flagship"]);
         git(&work, &["commit", "-q", "-m", "bogus pointer"]);
         let err = push_named_branch(&Workdir::host(&work), "task/x").unwrap_err();
-        assert!(format!("{err:#}").contains("infra"), "{err:#}");
+        assert!(format!("{err:#}").contains("flagship"), "{err:#}");
+    }
+
+    /// [`unpushed_fixture`] plus a submodule `kb` on `task/x`, its own bare
+    /// remote `sub.git` and a second checkout of it, `subseed`.
+    fn unpushed_with_submodule() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        tod_test_util::copy_of_repos("unpushed-with-submodule", tmp.path(), |root| {
+            make_unpushed(root);
+            let work = root.join("work");
+            let (sub_remote, sub_seed) = (root.join("sub.git"), root.join("subseed"));
+            std::fs::create_dir_all(&sub_remote).unwrap();
+            std::fs::create_dir_all(&sub_seed).unwrap();
+            git(&sub_remote, &["init", "-q", "--bare", "-b", "main"]);
+            git(&sub_seed, &["init", "-q", "-b", "main"]);
+            git(&sub_seed, &["config", "user.email", "t@example.com"]);
+            git(&sub_seed, &["config", "user.name", "t"]);
+            git(&sub_seed, &["commit", "-q", "--allow-empty", "-m", "sub base"]);
+            git(&sub_seed, &["remote", "add", "origin", &sub_remote.to_string_lossy()]);
+            git(&sub_seed, &["push", "-q", "origin", "main"]);
+            git(&work, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", "../sub.git", "kb"]);
+            git(&work, &["commit", "-q", "-m", "add kb"]);
+            let kb = work.join("kb");
+            git(&kb, &["config", "user.email", "t@example.com"]);
+            git(&kb, &["config", "user.name", "t"]);
+            git(&kb, &["checkout", "-q", "-b", "task/x"]);
+        });
+        let (remote, work) = (tmp.path().join("remote.git"), tmp.path().join("work"));
+        (tmp, remote, work)
+    }
+
+    /// A clone, `work`, of `parent.git` with its submodule `flagship` (of
+    /// `sub.git`), and the checkouts both remotes were made from,
+    /// `parent-seed` and `sub-seed`.
+    fn cloned_with_submodule() -> (tempfile::TempDir, std::path::PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        tod_test_util::copy_of_repos("cloned-with-submodule", tmp.path(), |root| {
+            let git = |d: &Path, args: &[&str]| {
+                let mut all = vec!["-c", "protocol.file.allow=always"];
+                all.extend_from_slice(args);
+                git(d, &all)
+            };
+            let ident = |d: &Path| {
+                git(d, &["config", "user.email", "t@example.com"]);
+                git(d, &["config", "user.name", "t"]);
+                git(d, &["config", "protocol.file.allow", "always"]);
+            };
+            let sub_origin = root.join("sub.git");
+            let sub_seed = root.join("sub-seed");
+            let parent_origin = root.join("parent.git");
+            let parent_seed = root.join("parent-seed");
+            let work = root.join("work");
+            for d in [&sub_origin, &sub_seed, &parent_origin, &parent_seed] {
+                std::fs::create_dir_all(d).unwrap();
+            }
+            git(&sub_origin, &["init", "-q", "--bare", "-b", "main"]);
+            git(&sub_seed, &["init", "-q", "-b", "main"]);
+            ident(&sub_seed);
+            git(&sub_seed, &["commit", "-q", "--allow-empty", "-m", "a"]);
+            git(&sub_seed, &["remote", "add", "origin", &sub_origin.to_string_lossy()]);
+            git(&sub_seed, &["push", "-q", "origin", "main"]);
+            git(&parent_origin, &["init", "-q", "--bare", "-b", "main"]);
+            git(&parent_seed, &["init", "-q", "-b", "main"]);
+            ident(&parent_seed);
+            // Relative: the URL is committed, and the copy lives elsewhere.
+            git(&parent_seed, &["submodule", "add", "-q", "../sub.git", "flagship"]);
+            git(&parent_seed, &["commit", "-q", "-m", "add flagship"]);
+            git(&parent_seed, &["remote", "add", "origin", &parent_origin.to_string_lossy()]);
+            git(&parent_seed, &["push", "-q", "origin", "main"]);
+            git(root, &["clone", "-q", "--recurse-submodules", &parent_origin.to_string_lossy(), &work.to_string_lossy()]);
+            ident(&work);
+            ident(&work.join("flagship"));
+        });
+        let work = tmp.path().join("work");
+        (tmp, work)
     }
 
     /// A repository with a bare `origin`, one commit on main.
@@ -5460,52 +5397,50 @@ mod tests {
         p.settings.save(&p.paths).unwrap();
     }
 
-    /// Gap 169: a full pool never fails a node for the user. It gives back the
-    /// longest-unused parked lease that is clean and pushed, on demand, and
-    /// leases again.
+    /// Gap 169: a full pool never fails a node for the user. With nothing that
+    /// can be given back it waits (the error is a wait the autopilot retries,
+    /// never the user's), and names who holds it and why each was kept: dirty
+    /// work and a node that is not parked keep their leases. Otherwise it gives
+    /// back the longest-unused parked lease that is clean and pushed, on
+    /// demand, and leases again.
+    ///
+    /// Gap 170: a tree Treehouse hands out detached (a re-lease) ends up on the
+    /// node's own branch.
     #[test]
-    fn a_full_pool_releases_the_oldest_parked_clean_lease_on_demand() {
-        let mut p = parked_worktree();
-        set_state(&p.store, &p.node, "pr_draft");
-        full_pool_treehouse(&mut p);
-        let newcomer = another_node(&p);
-        let (dir, _) = make_location(&p.store, &p.paths, &p.settings, &newcomer, &mut |_| {}).unwrap();
-        assert!(dir.is_dir());
-        assert!(node_location(&p.store, &p.node).unwrap().is_none(), "the parked node's lease went back");
-        let location = node_location(&p.store, &newcomer).unwrap().unwrap();
-        assert_eq!(location.lease_id(), Some("lease-2"));
-        assert!(std::fs::read_to_string(&p.log).unwrap().contains("return"));
-        done_with(p);
-    }
-
-    /// Gap 169: a full pool with nothing that can be given back waits (the
-    /// error is a wait the autopilot retries, never the user's), and names
-    /// who holds it and why each was kept. Dirty work and a node that is not
-    /// parked keep their leases.
-    #[test]
-    fn a_full_pool_with_nothing_releasable_waits_instead_of_failing() {
+    fn a_full_pool_waits_while_nothing_is_releasable_then_releases_the_parked_lease() {
         let mut p = parked_worktree();
         full_pool_treehouse(&mut p);
         let dir = node_location(&p.store, &p.node).unwrap().unwrap().directory().unwrap();
         let dir = dir.host_path().unwrap().to_path_buf();
         let newcomer = another_node(&p);
 
-        // Not parked (still being worked on): kept.
+        // Step 1: not parked (still being worked on): kept.
         set_state(&p.store, &p.node, "active");
         let err = make_location(&p.store, &p.paths, &p.settings, &newcomer, &mut |_| {}).unwrap_err();
-        assert!(worktree::is_lock_busy(&err), "{err:#}");
-        assert!(node_location(&p.store, &p.node).unwrap().is_some());
+        assert!(worktree::is_lock_busy(&err), "step 1: {err:#}");
+        assert!(node_location(&p.store, &p.node).unwrap().is_some(), "step 1: the lease is kept");
 
-        // Parked but dirty: kept, and the reason is named.
+        // Step 2: parked but dirty: kept, and the reason is named.
         set_state(&p.store, &p.node, "pr_draft");
         std::fs::write(dir.join("wip.txt"), "wip").unwrap();
         let err = make_location(&p.store, &p.paths, &p.settings, &newcomer, &mut |_| {}).unwrap_err();
-        assert!(worktree::is_lock_busy(&err), "{err:#}");
+        assert!(worktree::is_lock_busy(&err), "step 2: {err:#}");
         let text = format!("{err:#}");
-        assert!(text.contains("uncommitted") && text.contains("in use or dirty"), "{text}");
-        assert!(node_location(&p.store, &p.node).unwrap().is_some());
-        assert!(!std::fs::read_to_string(&p.log).unwrap().contains("return"), "nothing was returned");
-        assert!(node_location(&p.store, &newcomer).unwrap().is_none(), "nothing half-made");
+        assert!(text.contains("uncommitted") && text.contains("in use or dirty"), "step 2: {text}");
+        assert!(node_location(&p.store, &p.node).unwrap().is_some(), "step 2: the lease is kept");
+        assert!(!std::fs::read_to_string(&p.log).unwrap().contains("return"), "step 2: nothing was returned");
+        assert!(node_location(&p.store, &newcomer).unwrap().is_none(), "step 2: nothing half-made");
+
+        // Step 3: parked and clean: given back, and the newcomer gets the tree.
+        std::fs::remove_file(dir.join("wip.txt")).unwrap();
+        let (made, _) = make_location(&p.store, &p.paths, &p.settings, &newcomer, &mut |_| {}).unwrap();
+        assert!(made.is_dir(), "step 3: the newcomer's directory");
+        assert!(node_location(&p.store, &p.node).unwrap().is_none(), "step 3: the parked node's lease went back");
+        let location = node_location(&p.store, &newcomer).unwrap().unwrap();
+        assert_eq!(location.lease_id(), Some("lease-2"), "step 3");
+        assert!(std::fs::read_to_string(&p.log).unwrap().contains("return"), "step 3");
+        let slug = p.store.get_node(&newcomer).unwrap().unwrap().slug;
+        assert_eq!(worktree::current_branch(&made), Some(format!("task/{slug}")), "step 3: on the newcomer's branch");
         done_with(p);
     }
 
@@ -5575,57 +5510,46 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
-    /// Gap 170: a tree Treehouse hands out detached (a re-lease) ends up on the
-    /// node's own branch.
-    #[test]
-    fn a_re_leased_tree_ends_up_on_the_nodes_branch() {
-        let mut p = parked_worktree();
-        set_state(&p.store, &p.node, "pr_draft");
-        full_pool_treehouse(&mut p);
-        let newcomer = another_node(&p);
-        let (dir, _) = make_location(&p.store, &p.paths, &p.settings, &newcomer, &mut |_| {}).unwrap();
-        let slug = p.store.get_node(&newcomer).unwrap().unwrap().slug;
-        assert_eq!(worktree::current_branch(&dir), Some(format!("task/{slug}")));
-        done_with(p);
-    }
-
     /// Gap 170: a push from a detached HEAD that is the branch's tip puts the
-    /// checkout back on the branch and pushes it.
+    /// checkout back on the branch and pushes it, and commits made while
+    /// detached on top of the branch are kept: the branch moves forward to them.
+    /// A detached HEAD that is not the node's work (the tree went back to the
+    /// pool: HEAD is on origin/main, ahead of the old tip) is a clear error,
+    /// never a silent move of the branch.
     #[test]
-    fn a_push_from_a_detached_head_at_the_branch_tip_re_attaches_and_pushes() {
+    fn a_detached_head_is_re_attached_only_when_its_commits_are_the_nodes() {
         let p = parked_worktree();
         let (dir, path, branch) = parked_dir(&p);
+
+        // Step 1: detached at the branch's tip.
         git(&path, &["commit", "-q", "--allow-empty", "-m", "the work"]);
         git(&path, &["checkout", "-q", "--detach"]);
-        assert_eq!(worktree::current_branch(&dir), None);
-        assert_eq!(push_node_branch(&p.store, &p.node).unwrap(), Some(branch.clone()));
-        assert_eq!(worktree::current_branch(&dir), Some(branch.clone()));
-        assert_eq!(rev(&path, "HEAD"), rev(&path, &format!("origin/{branch}")), "the work reached the remote");
-        done_with(p);
-    }
+        assert_eq!(worktree::current_branch(&dir), None, "step 1: detached");
+        assert_eq!(push_node_branch(&p.store, &p.node).unwrap(), Some(branch.clone()), "step 1");
+        assert_eq!(worktree::current_branch(&dir), Some(branch.clone()), "step 1: re-attached");
+        assert_eq!(rev(&path, "HEAD"), rev(&path, &format!("origin/{branch}")), "step 1: the work reached the remote");
 
-    /// Gap 170: commits made while detached on top of the branch are kept: the
-    /// branch moves forward to them.
-    #[test]
-    fn a_detached_head_ahead_of_the_branch_moves_it_forward() {
-        let p = parked_worktree();
-        let (dir, path, branch) = parked_dir(&p);
+        // Step 2: detached and ahead of the branch.
         git(&path, &["checkout", "-q", "--detach"]);
         git(&path, &["commit", "-q", "--allow-empty", "-m", "made while detached"]);
         let head = rev(&path, "HEAD");
         push_node_branch(&p.store, &p.node).unwrap();
-        assert_eq!(worktree::current_branch(&dir), Some(branch.clone()));
-        assert_eq!(rev(&path, &format!("origin/{branch}")), head);
-        done_with(p);
-    }
+        assert_eq!(worktree::current_branch(&dir), Some(branch.clone()), "step 2: re-attached");
+        assert_eq!(rev(&path, &format!("origin/{branch}")), head, "step 2: the branch moved forward");
 
-    /// Gap 170: a detached HEAD that is not the node's work (the tree went back
-    /// to the pool: HEAD is on origin/main, ahead of the old tip) is a clear
-    /// error, never a silent move of the branch.
-    #[test]
-    fn a_detached_head_on_another_branch_is_an_error_naming_why() {
-        let p = parked_worktree();
-        let (dir, path, branch) = parked_dir(&p);
+        // Step 3: a short ref name must not stand for the branch: local `dev` is
+        // not `task/dev`.
+        git(&path, &["checkout", "-q", "-b", "task/dev"]);
+        git(&path, &["checkout", "-q", "--detach"]);
+        git(&path, &["commit", "-q", "--allow-empty", "-m", "ahead"]);
+        git(&path, &["branch", "dev", "HEAD"]);
+        let err = worktree::reattach_detached_head(&Workdir::Host(path.clone()), "task/dev").unwrap_err();
+        assert!(format!("{err:#}").contains("also on dev"), "step 3: {err:#}");
+        git(&path, &["checkout", "-q", &branch]);
+        git(&path, &["branch", "-q", "-D", "dev", "task/dev"]);
+
+        // Step 4: detached on another branch's commits.
+        assert_eq!(worktree::current_branch(&dir), Some(branch.clone()), "step 4 precondition: on the branch");
         let tip = rev(&path, "HEAD");
         git(&path, &["checkout", "-q", "--detach"]);
         git(&path, &["commit", "-q", "--allow-empty", "-m", "main moved on"]);
@@ -5634,23 +5558,38 @@ mod tests {
         git(&path, &["branch", "-f", &branch, &tip]);
         let err = push_node_branch(&p.store, &p.node).unwrap_err();
         let text = format!("{err:#}");
-        assert!(text.contains("detached HEAD") && text.contains("origin/main") && text.contains("given back"), "{text}");
-        assert_eq!(worktree::current_branch(&dir), None, "nothing was switched");
-        assert_eq!(rev(&path, &branch), tip, "the branch did not move");
+        assert!(text.contains("detached HEAD") && text.contains("origin/main") && text.contains("given back"), "step 4: {text}");
+        assert_eq!(worktree::current_branch(&dir), None, "step 4: nothing was switched");
+        assert_eq!(rev(&path, &branch), tip, "step 4: the branch did not move");
         done_with(p);
     }
 
     /// Gap 170: a tree Treehouse leases to a node is never also another node's:
-    /// the stale record of the earlier lease is forgotten.
+    /// the stale record of the earlier lease is forgotten. Releasing a tree
+    /// also forgets another row that names it.
     #[test]
-    fn a_leased_tree_another_node_still_records_is_taken_from_the_stale_record() {
+    fn a_tree_taken_or_released_forgets_other_rows_naming_it() {
         let p = parked_worktree();
         let newcomer = another_node(&p);
-        let mut fresh = node_location(&p.store, &p.node).unwrap().unwrap();
+        let original = node_location(&p.store, &p.node).unwrap().unwrap();
+
+        // Step 1: a new lease of the tree to another node.
+        let mut fresh = original.clone();
         fresh.node_id = newcomer.clone();
         fresh.worktree_lease_id = Some("lease-2".into());
         forget_stale_rows_for_path(&p.store, &newcomer, &fresh).unwrap();
-        assert!(node_location(&p.store, &p.node).unwrap().is_none(), "the stale record is gone");
+        assert!(node_location(&p.store, &p.node).unwrap().is_none(), "step 1: the stale record is gone");
+
+        // Step 2: a release with a second row naming the tree.
+        record(&p.store, &original).unwrap();
+        age_location(&p.store, &p.node);
+        let mut other = original.clone();
+        other.node_id = newcomer.clone();
+        other.worktree_lease_id = None;
+        record(&p.store, &other).unwrap();
+        assert!(node_location(&p.store, &newcomer).unwrap().is_some(), "step 2 precondition: the second row");
+        assert_eq!(release_parked_worktree(&p.store, &p.paths, &p.settings, &p.node).unwrap(), Release::Released, "step 2");
+        assert!(node_location(&p.store, &newcomer).unwrap().is_none(), "step 2: the other row is gone");
         done_with(p);
     }
 
@@ -5665,30 +5604,31 @@ mod tests {
     }
 
     /// Gap 170: a launch on a recorded tree whose lease Treehouse no longer
-    /// holds for the node forgets the row and leases again, never reusing it.
+    /// holds for the node (unleased, or leased under another id) forgets the row
+    /// and leases again, never reusing it; a lease still held is kept.
     #[test]
-    fn a_launch_on_a_tree_whose_lease_went_back_to_the_pool_leases_again() {
+    fn a_launch_keeps_a_held_lease_and_leases_again_when_it_is_lost() {
         let p = parked_worktree();
         let (_, path, _) = parked_dir(&p);
-        write_treehouse_state(&path, None);
-        resolve_launch_cwd_with(&p.store, &p.node, &mut |_| {}).unwrap();
-        let location = node_location(&p.store, &p.node).unwrap().unwrap();
-        assert_eq!(location.lease_id(), None, "the old lease-1 record is gone: the files were made again");
-        done_with(p);
-    }
+        let original = node_location(&p.store, &p.node).unwrap().unwrap();
+        let lease = || node_location(&p.store, &p.node).unwrap().unwrap().lease_id().map(str::to_string);
 
-    /// Gap 170: the same for a tree leased under another id; a lease still
-    /// held is kept.
-    #[test]
-    fn a_launch_keeps_a_tree_whose_lease_is_still_held() {
-        let p = parked_worktree();
-        let (_, path, _) = parked_dir(&p);
+        // Step 1: still held: kept.
         write_treehouse_state(&path, Some("lease-1"));
         resolve_launch_cwd_with(&p.store, &p.node, &mut |_| {}).unwrap();
-        assert_eq!(node_location(&p.store, &p.node).unwrap().unwrap().lease_id(), Some("lease-1"));
+        assert_eq!(lease().as_deref(), Some("lease-1"), "step 1: a held lease is kept");
+
+        // Step 2: leased under another id.
         write_treehouse_state(&path, Some("someone-else"));
         resolve_launch_cwd_with(&p.store, &p.node, &mut |_| {}).unwrap();
-        assert_eq!(node_location(&p.store, &p.node).unwrap().unwrap().lease_id(), None);
+        assert_eq!(lease(), None, "step 2: another's lease");
+
+        // Step 3: given back to the pool.
+        record(&p.store, &original).unwrap();
+        assert_eq!(lease().as_deref(), Some("lease-1"), "step 3 precondition: recorded again");
+        write_treehouse_state(&path, None);
+        resolve_launch_cwd_with(&p.store, &p.node, &mut |_| {}).unwrap();
+        assert_eq!(lease(), None, "step 3: the old lease-1 record is gone: the files were made again");
         done_with(p);
     }
 
@@ -5800,28 +5740,24 @@ mod tests {
         done_with(p);
     }
 
+    /// Gap 171: the read paths never return a tree whose lease is lost: the row
+    /// is forgotten under the lock, and nothing is read from the tree.
+    ///
     /// Gap 170: a push from a tree whose lease is lost pushes nothing and
     /// forgets the row, instead of touching a tree another node may hold.
     #[test]
-    fn a_push_from_a_tree_whose_lease_is_lost_forgets_it() {
+    fn a_tree_whose_lease_is_lost_is_neither_read_nor_pushed_and_is_forgotten() {
         let p = parked_worktree();
         let (_, path, _) = parked_dir(&p);
-        write_treehouse_state(&path, None);
-        assert_eq!(push_node_branch(&p.store, &p.node).unwrap(), None);
-        assert!(node_location(&p.store, &p.node).unwrap().is_none());
-        done_with(p);
-    }
+        let original = node_location(&p.store, &p.node).unwrap().unwrap();
 
-    /// Gap 171: the read paths never return a tree whose lease is lost: the row
-    /// is forgotten under the lock, and nothing is read from the tree.
-    #[test]
-    fn the_read_paths_do_not_return_a_tree_whose_lease_is_lost() {
-        let p = parked_worktree();
-        let (_, path, _) = parked_dir(&p);
+        // Step 1: a held lease is read.
         write_treehouse_state(&path, Some("lease-1"));
         let read = read_made_files(&p.store, &p.node, |_| Ok(())).unwrap();
-        assert!(read.is_some(), "a held lease is read");
-        assert!(launch_cwd_if_made_checked(&p.store, &p.node).unwrap().is_some());
+        assert!(read.is_some(), "step 1: a held lease is read");
+        assert!(launch_cwd_if_made_checked(&p.store, &p.node).unwrap().is_some(), "step 1");
+
+        // Step 2: leased to someone else: not read.
         write_treehouse_state(&path, Some("someone-else"));
         let mut ran = false;
         let read = read_made_files(&p.store, &p.node, |_| {
@@ -5829,43 +5765,20 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert!(read.is_none() && !ran, "the closure never saw the other node's tree");
-        assert!(node_location(&p.store, &p.node).unwrap().is_none(), "the row is forgotten");
-        done_with(p);
-        let p = parked_worktree();
-        let (_, path, _) = parked_dir(&p);
+        assert!(read.is_none() && !ran, "step 2: the closure never saw the other node's tree");
+        assert!(node_location(&p.store, &p.node).unwrap().is_none(), "step 2: the row is forgotten");
+
+        // Step 3: unleased: no launch directory.
+        record(&p.store, &original).unwrap();
+        assert!(node_location(&p.store, &p.node).unwrap().is_some(), "step 3 precondition: recorded again");
         write_treehouse_state(&path, None);
-        assert!(launch_cwd_if_made_checked(&p.store, &p.node).unwrap().is_none());
-        done_with(p);
-    }
+        assert!(launch_cwd_if_made_checked(&p.store, &p.node).unwrap().is_none(), "step 3");
 
-    /// Gap 170: releasing a tree also forgets another row that names it.
-    #[test]
-    fn a_release_forgets_another_row_naming_the_same_tree() {
-        let p = parked_worktree();
-        let newcomer = another_node(&p);
-        let mut other = node_location(&p.store, &p.node).unwrap().unwrap();
-        other.node_id = newcomer.clone();
-        other.worktree_lease_id = None;
-        record(&p.store, &other).unwrap();
-        assert_eq!(release_parked_worktree(&p.store, &p.paths, &p.settings, &p.node).unwrap(), Release::Released);
-        assert!(node_location(&p.store, &newcomer).unwrap().is_none());
-        done_with(p);
-    }
-
-    /// A short ref name must not stand for the branch: local `dev` is not
-    /// `task/dev`.
-    #[test]
-    fn a_branch_named_dev_is_not_mistaken_for_the_nodes_task_dev() {
-        let p = parked_worktree();
-        let (_, path, _) = parked_dir(&p);
-        git(&path, &["checkout", "-q", "-b", "task/dev"]);
-        git(&path, &["checkout", "-q", "--detach"]);
-        git(&path, &["commit", "-q", "--allow-empty", "-m", "ahead"]);
-        git(&path, &["branch", "dev", "HEAD"]);
-        let dir = Workdir::Host(path.clone());
-        let err = worktree::reattach_detached_head(&dir, "task/dev").unwrap_err();
-        assert!(format!("{err:#}").contains("also on dev"), "{err:#}");
+        // Step 4: unleased: nothing pushed, the row forgotten.
+        record(&p.store, &original).unwrap();
+        assert!(node_location(&p.store, &p.node).unwrap().is_some(), "step 4 precondition: recorded again");
+        assert_eq!(push_node_branch(&p.store, &p.node).unwrap(), None, "step 4: nothing pushed");
+        assert!(node_location(&p.store, &p.node).unwrap().is_none(), "step 4: the row is forgotten");
         done_with(p);
     }
 
@@ -5892,19 +5805,6 @@ mod tests {
         assert!(node_location(&p.store, &p.node).unwrap().is_some(), "the orphan row is still there");
         make_location(&p.store, &p.paths, &p.settings, &newcomer, &mut |_| {}).unwrap();
         assert!(node_location(&p.store, &p.node).unwrap().is_none(), "the orphan's lease went back");
-        done_with(p);
-    }
-
-    /// Gap 169: a done node's lease is given back at once, clean and pushed
-    /// being the only conditions; any other state waits out the idle period.
-    #[test]
-    fn a_done_nodes_lease_is_released_without_the_idle_wait() {
-        let p = parked_worktree();
-        set_state(&p.store, &p.node, "done");
-        resolve_launch_cwd(&p.store, &p.node).unwrap();
-        let kept = release_parked_worktree(&p.store, &p.paths, &p.settings, &p.node).unwrap();
-        assert!(matches!(&kept, Release::Kept(why) if why.contains("minute(s) ago")), "{kept:?}");
-        assert_eq!(release_done_worktree(&p.store, &p.paths, &p.settings, &p.node).unwrap(), Release::Released);
         done_with(p);
     }
 
@@ -5969,21 +5869,46 @@ mod tests {
     /// Point 3: whatever resolves the directory (an editor, a terminal, a
     /// handoff, a shell all do, through `resolve_launch_cwd`) keeps a release
     /// off it for [`RELEASE_IDLE_MS`]; unused for longer, it is given back.
+    ///
+    /// The pushed head of a node whose worktree is not made is read from the
+    /// remote, with nothing made; a made one says nothing.
+    ///
+    /// Gap 169: a done node's lease is given back at once, clean and pushed
+    /// being the only conditions; any other state waits out the idle period.
     #[test]
-    fn a_worktree_opened_lately_is_kept_and_an_idle_one_is_released() {
+    fn a_parked_worktree_is_kept_while_in_use_and_released_when_idle_or_done() {
         let p = parked_worktree();
-        // Idle and clean and pushed: would be released. Open it first.
+        let original = node_location(&p.store, &p.node).unwrap().unwrap();
+
+        // Step 1: made: its head is not asked of the remote.
+        assert_eq!(unmade_branch_head(&p.store, &p.node).unwrap(), None, "step 1: made: not asked");
+
+        // Step 2: idle and clean and pushed: would be released. Open it first.
         resolve_launch_cwd(&p.store, &p.node).unwrap();
         let kept = release_parked_worktree(&p.store, &p.paths, &p.settings, &p.node).unwrap();
-        assert!(matches!(&kept, Release::Kept(why) if why.contains("minute(s) ago")), "{kept:?}");
-        // Idle again: given back.
+        assert!(matches!(&kept, Release::Kept(why) if why.contains("minute(s) ago")), "step 2: {kept:?}");
+
+        // Step 3: idle again: given back.
         age_location(&p.store, &p.node);
-        assert_eq!(release_parked_worktree(&p.store, &p.paths, &p.settings, &p.node).unwrap(), Release::Released);
-        assert!(std::fs::read_to_string(&p.log).unwrap().contains("return"));
-        // A launch makes it again, and that counts as a use.
+        assert_eq!(release_parked_worktree(&p.store, &p.paths, &p.settings, &p.node).unwrap(), Release::Released, "step 3");
+        assert!(std::fs::read_to_string(&p.log).unwrap().contains("return"), "step 3");
+        let head = unmade_branch_head(&p.store, &p.node).unwrap().expect("step 3: the branch is on origin");
+        assert_eq!(head.len(), 40, "step 3: {head}");
+        assert_eq!(launch_cwd_if_made(&p.store, &p.node).unwrap(), None, "step 3: reading the head made nothing");
+
+        // Step 4: a launch makes it again, and that counts as a use.
         resolve_launch_cwd(&p.store, &p.node).unwrap();
         let kept = release_parked_worktree(&p.store, &p.paths, &p.settings, &p.node).unwrap();
-        assert!(matches!(&kept, Release::Kept(_)), "{kept:?}");
+        assert!(matches!(&kept, Release::Kept(_)), "step 4: {kept:?}");
+
+        // Step 5: a done node: a leased tree again, opened just now.
+        record(&p.store, &original).unwrap();
+        set_state(&p.store, &p.node, "done");
+        resolve_launch_cwd(&p.store, &p.node).unwrap();
+        assert_eq!(node_location(&p.store, &p.node).unwrap().unwrap().lease_id(), Some("lease-1"), "step 5 precondition");
+        let kept = release_parked_worktree(&p.store, &p.paths, &p.settings, &p.node).unwrap();
+        assert!(matches!(&kept, Release::Kept(why) if why.contains("minute(s) ago")), "step 5: {kept:?}");
+        assert_eq!(release_done_worktree(&p.store, &p.paths, &p.settings, &p.node).unwrap(), Release::Released, "step 5");
         done_with(p);
     }
 
@@ -6005,44 +5930,45 @@ mod tests {
 
     /// Gap 188: a worktree whose administrative folder is gone is detected and
     /// registered again with its files (uncommitted ones too) untouched, by a
-    /// launch, which is what Check now and Reset environment go through.
+    /// launch, which is what Check now and Reset environment go through. The
+    /// other paths that touch a made worktree meet the same broken tree: the
+    /// state read for a release or a removal, a push, the check's read.
     #[test]
-    fn a_launch_mends_a_worktree_whose_registration_was_deleted() {
+    fn a_lost_worktree_registration_is_mended_by_every_path_that_touches_the_tree() {
         let p = parked_worktree();
+        // Step 1: a launch mends it, uncommitted files and all.
         let (path, admin) = lose_registration(&p);
         std::fs::write(path.join("uncommitted.txt"), "mine").unwrap();
         let before = worktree::worktree_health(&Workdir::host(path.clone())).unwrap();
-        assert!(matches!(before, worktree::WorktreeHealth::Dangling { .. }), "{before:?}");
+        assert!(matches!(before, worktree::WorktreeHealth::Dangling { .. }), "step 1: {before:?}");
 
         let (dir, _) = resolve_launch_cwd_with(&p.store, &p.node, &mut |_| {}).unwrap();
-        assert_eq!(dir.host_path().unwrap(), path);
-        assert!(admin.join("gitdir").is_file(), "the registration was not made again");
-        assert_eq!(std::fs::read_to_string(path.join("uncommitted.txt")).unwrap(), "mine");
+        assert_eq!(dir.host_path().unwrap(), path, "step 1: the same folder");
+        assert!(admin.join("gitdir").is_file(), "step 1: the registration was not made again");
+        assert_eq!(std::fs::read_to_string(path.join("uncommitted.txt")).unwrap(), "mine", "step 1: untouched");
         let (_, _, branch) = parked_dir(&p);
-        assert_eq!(worktree::current_branch(&dir), Some(branch));
-        assert!(git_ok(&path, &["status"]));
+        assert_eq!(worktree::current_branch(&dir), Some(branch), "step 1: on the branch");
+        assert!(git_ok(&path, &["status"]), "step 1: git reads the tree");
         let status = dir.git(&["status", "--porcelain"]).unwrap();
-        assert_eq!(status.trim(), "?? uncommitted.txt", "the index was not rebuilt from the branch: {status}");
+        assert_eq!(status.trim(), "?? uncommitted.txt", "step 1: the index was not rebuilt from the branch: {status}");
         // The node keeps its lease and its row.
-        assert!(node_location(&p.store, &p.node).unwrap().unwrap().lease_id().is_some());
-        done_with(p);
-    }
+        assert!(node_location(&p.store, &p.node).unwrap().unwrap().lease_id().is_some(), "step 1: the lease is kept");
 
-    /// Gap 188: the other paths that touch a made worktree meet the same
-    /// broken tree: the state read for a release or a removal, a push, the
-    /// check's read.
-    #[test]
-    fn every_path_that_touches_a_made_worktree_mends_a_lost_registration() {
-        let p = parked_worktree();
+        // Step 2: the state read for a release or removal.
+        std::fs::remove_file(path.join("uncommitted.txt")).unwrap();
+        age_location(&p.store, &p.node);
         lose_registration(&p);
-        assert_eq!(location_state(&p.store, &p.paths, &p.node).unwrap(), LocationState::Clean);
+        assert_eq!(location_state(&p.store, &p.paths, &p.node).unwrap(), LocationState::Clean, "step 2");
+        // Step 3: the check's read.
         let (path, _) = lose_registration(&p);
-        assert!(read_made_files(&p.store, &p.node, |dir| dir.git(&["rev-parse", "HEAD"])).unwrap().is_some());
-        assert!(git_ok(&path, &["status"]));
+        assert!(read_made_files(&p.store, &p.node, |dir| dir.git(&["rev-parse", "HEAD"])).unwrap().is_some(), "step 3");
+        assert!(git_ok(&path, &["status"]), "step 3: git reads the tree");
+        // Step 4: a push.
         lose_registration(&p);
-        assert!(push_node_branch(&p.store, &p.node).unwrap().is_some());
+        assert!(push_node_branch(&p.store, &p.node).unwrap().is_some(), "step 4");
+        // Step 5: a release.
         lose_registration(&p);
-        assert_eq!(release_parked_worktree(&p.store, &p.paths, &p.settings, &p.node).unwrap(), Release::Released);
+        assert_eq!(release_parked_worktree(&p.store, &p.paths, &p.settings, &p.node).unwrap(), Release::Released, "step 5");
         done_with(p);
     }
 
@@ -6203,18 +6129,5 @@ mod tests {
             worktree::existing_slot_path_for_test("fatal: '/home/vscode/worktrees/p/43/workspace' already exists"),
             Some("/home/vscode/worktrees/p/43/workspace".to_string())
         );
-    }
-
-    /// The pushed head of a node whose worktree is not made is read from the
-    /// remote, with nothing made; a made one says nothing.
-    #[test]
-    fn the_pushed_head_of_an_unmade_worktree_is_read_without_making_it() {
-        let p = parked_worktree();
-        assert_eq!(unmade_branch_head(&p.store, &p.node).unwrap(), None, "made: not asked");
-        assert_eq!(release_parked_worktree(&p.store, &p.paths, &p.settings, &p.node).unwrap(), Release::Released);
-        let head = unmade_branch_head(&p.store, &p.node).unwrap().expect("the branch is on origin");
-        assert_eq!(head.len(), 40, "{head}");
-        assert_eq!(launch_cwd_if_made(&p.store, &p.node).unwrap(), None, "reading the head made nothing");
-        done_with(p);
     }
 }

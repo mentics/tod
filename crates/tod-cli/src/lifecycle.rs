@@ -306,45 +306,35 @@ mod tests {
         None
     }
 
+    /// Each refusal leaves the node where it was; then review -> active does
+    /// what the chip's mutation does: the state changes as the user's own move
+    /// (with the reason), what certified the states redone is cleared, and
+    /// verified verdicts are reopened.
     #[test]
-    fn an_agent_session_is_refused_and_nothing_moves() {
+    fn set_refuses_agents_pr_review_and_no_reason_then_moves_like_the_chip() {
         let (root, node) = crate::tests::data_root();
         crate::tests::set_lifecycle(&root, node, "review");
         let id = node.to_string();
+
+        // Step "agent session": refused.
         let (i, a) = inv(&root, &[&id, "active", "--reason", "x"]);
         let err = set(&i, &a, |n| (n == "TOD_INTERVIEW_ACTOR").then(|| "conversation:abc".into())).unwrap_err();
-        assert!(err.to_string().contains("operator only"), "{err}");
-        assert_eq!(state(&root, node), "review");
-    }
+        assert!(err.to_string().contains("operator only"), "agent session: {err}");
+        assert_eq!(state(&root, node), "review", "agent session");
 
-    #[test]
-    fn pr_review_is_refused_and_nothing_moves() {
-        let (root, node) = crate::tests::data_root();
-        crate::tests::set_lifecycle(&root, node, "review");
-        let id = node.to_string();
+        // Step "pr_review": refused.
         let (i, a) = inv(&root, &[&id, "pr_review", "--reason", "x"]);
         let err = set(&i, &a, no_env).unwrap_err();
-        assert!(err.to_string().contains("refusing to move"), "{err}");
-        assert_eq!(state(&root, node), "review");
-    }
+        assert!(err.to_string().contains("refusing to move"), "pr_review: {err}");
+        assert_eq!(state(&root, node), "review", "pr_review");
 
-    #[test]
-    fn a_reason_is_required() {
-        let (root, node) = crate::tests::data_root();
-        crate::tests::set_lifecycle(&root, node, "review");
-        let id = node.to_string();
+        // Step "no reason": refused.
         let (i, a) = inv(&root, &[&id, "active"]);
-        assert!(set(&i, &a, no_env).unwrap_err().to_string().contains("--reason"));
-    }
+        assert!(set(&i, &a, no_env).unwrap_err().to_string().contains("--reason"), "no reason");
+        assert_eq!(state(&root, node), "review", "no reason");
 
-    /// review -> active does what the chip's mutation does: the state changes
-    /// as the user's own move (with the reason), what certified the states
-    /// redone is cleared, and verified verdicts are reopened.
-    #[test]
-    fn review_to_active_has_the_effects_of_the_chip() {
+        // Step "the move".
         use tod_store::verification::VerdictRepo;
-        let (root, node) = crate::tests::data_root();
-        crate::tests::set_lifecycle(&root, node, "review");
         let obligation = Uuid::new_v4();
         {
             let db = tod_store::fleet::FleetStore::open(&root).unwrap().paths().db().to_path_buf();
@@ -356,8 +346,8 @@ mod tests {
         }
         let id = node.to_string();
         let (i, a) = inv(&root, &[&id, "active", "--reason", "work was lost"]);
-        assert_eq!(set(&i, &a, no_env).unwrap(), "ok review -> active");
-        assert_eq!(state(&root, node), "active");
+        assert_eq!(set(&i, &a, no_env).unwrap(), "ok review -> active", "the move");
+        assert_eq!(state(&root, node), "active", "the move");
 
         let (timeline, verdict) = InterviewClient::new(&root, ACTOR_USER)
             .read(|conn| {
@@ -373,9 +363,9 @@ mod tests {
             .expect("a phase entry for the move");
         assert!(change.by_user, "shown as the user's move");
         let detail = change.phase_change().unwrap();
-        assert_eq!(detail.from, "review");
-        assert_eq!(detail.reason.as_deref(), Some("tod-cli: work was lost"));
-        assert_eq!(verdict[&obligation].status, tod_store::verification::VERDICT_REOPENED);
+        assert_eq!(detail.from, "review", "the move");
+        assert_eq!(detail.reason.as_deref(), Some("tod-cli: work was lost"), "the move");
+        assert_eq!(verdict[&obligation].status, tod_store::verification::VERDICT_REOPENED, "the move");
     }
 
     fn conversation(root: &PathBuf, node: Uuid, protocol: tod_store::conversation::ProtocolKind) -> Uuid {

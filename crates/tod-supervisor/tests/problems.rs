@@ -1,39 +1,23 @@
 //! A node's problems reach the orchestrator, but only beside a request the
 //! supervisor already makes (a replica pull); nothing else contacts it.
 
-use std::net::TcpListener;
-use std::path::PathBuf;
+mod common;
+
+use common::{Temp, seed, serve};
 use tod_store::fleet::FleetStore;
 use tod_supervisor::orchestrator::Orchestrator;
 use tod_supervisor::replica::Replica;
 use uuid::Uuid;
 
-struct Temp(PathBuf);
-
-impl Drop for Temp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn problems_are_forwarded_with_a_pull_once_each_and_labelled_with_the_node() {
-    let tmp = Temp(std::env::temp_dir().join(format!("tod-supervisor-problems-{}", Uuid::new_v4())));
+    let tmp = Temp::new("problems");
     let base = tmp.0.clone();
-    std::fs::create_dir_all(&base).unwrap();
     let node_dir = base.join("node-problems");
     // One test per binary: nothing else reads this variable meanwhile.
     unsafe { std::env::set_var("TOD_PROBLEMS_DIR", &node_dir) };
 
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let server = tod_orchestrator::Server::new(tod_orchestrator::Config {
-        base: base.join("orchestrator"),
-        tod_cli: "tod-cli-not-used".into(),
-        tod_cli_prefix: Vec::new(),
-    })
-    .unwrap();
-    std::thread::spawn(move || server.serve(listener));
+    let url = serve(&base);
 
     let app = base.join("app");
     let store = FleetStore::open(&app).unwrap();
@@ -55,10 +39,7 @@ fn problems_are_forwarded_with_a_pull_once_each_and_labelled_with_the_node() {
         .unwrap();
     store.writer().flush().unwrap();
     let _ = store.flush_on_quit();
-    let snap = base.join("snap.db");
-    tod_store::sync::snapshot(&app.join("tod.db"), &snap).unwrap();
-    let seeded = ureq::post(format!("{url}/users/alice/seed")).send(std::fs::read(&snap).unwrap()).unwrap();
-    assert_eq!(seeded.status(), 200);
+    seed(&url, &app, &base.join("snap.db"));
 
     let workspace = base.join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();

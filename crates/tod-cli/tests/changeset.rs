@@ -89,7 +89,7 @@ fn short(ack: &str) -> String {
 }
 
 #[test]
-fn a_conversation_agents_writes_are_recorded_and_listed() {
+fn a_conversation_agents_writes_are_recorded_listed_and_need_its_actor() {
     let (root, node, conversation) = setup();
     let root_path = root.0.clone();
     let actor = actor_for(conversation);
@@ -177,27 +177,24 @@ fn a_conversation_agents_writes_are_recorded_and_listed() {
     )
     .unwrap_err();
     assert!(err.contains("exactly one"), "{err}");
-}
 
-#[test]
-fn changeset_needs_a_conversation_actor() {
-    let (root, _, conversation) = setup();
+    // Step "needs an actor": `changeset` works only inside a conversation.
     for actor in [None, Some("user"), Some(&*Uuid::new_v4().to_string())] {
-        let err = cli(&root.0, actor, &["changeset", "list"]).unwrap_err();
-        assert!(err.contains("only works inside a conversation"), "{actor:?}: {err}");
+        let err = cli(&root_path, actor, &["changeset", "list"]).unwrap_err();
+        assert!(err.contains("only works inside a conversation"), "needs an actor, {actor:?}: {err}");
     }
     let err = cli(
-        &root.0,
+        &root_path,
         None,
         &["changeset", "flag", "--node", &conversation.to_string(), "--why", "x"],
     )
     .unwrap_err();
-    assert!(err.contains("only works inside a conversation"), "{err}");
+    assert!(err.contains("only works inside a conversation"), "needs an actor: {err}");
 
     // A well-formed actor naming no conversation is an error, not a fallback.
     let missing = actor_for(Uuid::new_v4());
-    let err = cli(&root.0, Some(&missing), &["changeset", "list"]).unwrap_err();
-    assert!(err.contains("not found"), "{err}");
+    let err = cli(&root_path, Some(&missing), &["changeset", "list"]).unwrap_err();
+    assert!(err.contains("not found"), "needs an actor: {err}");
 }
 
 /// `capabilities`: enabling, configuring, and disabling are recorded like any

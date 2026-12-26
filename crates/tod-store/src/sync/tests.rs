@@ -1,19 +1,43 @@
 use super::*;
 use crate::fleet::FleetStore;
 use crate::outline::{Capability, CreatePosition, KIND_REQUIREMENT, OutlineMutation};
+use std::cell::{RefCell, RefMut};
+use std::rc::Rc;
 
 struct Side {
     root: std::path::PathBuf,
     fleet: FleetStore,
     cursor: i64,
+    /// Opening parses the whole schema, so each side keeps its connections.
+    /// Both are in autocommit between calls, so each sees what the fleet writer
+    /// (or the other one) committed.
+    reader: Rc<Connection>,
+    /// Kept apart from `reader` because applying changes needs `&mut`.
+    writer: RefCell<Connection>,
+}
+
+fn open_conn(db: &std::path::Path) -> Connection {
+    let conn = Connection::open(db).unwrap();
+    conn.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+    conn
 }
 
 impl Side {
-    fn conn(&self) -> Connection {
-        let conn = Connection::open(self.fleet.paths().db()).unwrap();
-        conn.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
-        conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
-        conn
+    /// A side whose cursor is at the end of what `fleet` has logged so far.
+    fn new(root: std::path::PathBuf, fleet: FleetStore) -> Side {
+        let reader = Rc::new(open_conn(fleet.paths().db()));
+        let writer = RefCell::new(open_conn(fleet.paths().db()));
+        let cursor = last_seq(&reader).unwrap();
+        Side { root, fleet, cursor, reader, writer }
+    }
+
+    fn conn(&self) -> Rc<Connection> {
+        Rc::clone(&self.reader)
+    }
+
+    fn conn_mut(&self) -> RefMut<'_, Connection> {
+        self.writer.borrow_mut()
     }
 
     fn ids(&self, sql: &str) -> Vec<Uuid> {
@@ -61,20 +85,7 @@ fn pair() -> (Side, Side) {
     restore(&snap, &db_b).unwrap();
     let fleet_b = FleetStore::open_without_reload(&root_b).unwrap();
 
-    let a = Side {
-        root: root_a,
-        fleet: fleet_a,
-        cursor: 0,
-    };
-    let cursor = last_seq(&a.conn()).unwrap();
-    let a = Side { cursor, ..a };
-    let b_cursor = last_seq(&Connection::open(&db_b).unwrap()).unwrap();
-    let b = Side {
-        root: root_b,
-        fleet: fleet_b,
-        cursor: b_cursor,
-    };
-    (a, b)
+    (Side::new(root_a, fleet_a), Side::new(root_b, fleet_b))
 }
 
 /// Every synced table's rows, keyed and sorted, for comparing two copies.
@@ -106,7 +117,7 @@ fn sync(a: &mut Side, b: &mut Side) -> Vec<Conflict> {
     }
     // Over the wire.
     let up: Vec<Change> = serde_json::from_str(&serde_json::to_string(&up).unwrap()).unwrap();
-    let report = apply_changes(&mut b.conn(), &up).unwrap();
+    let report = apply_changes(&mut b.conn_mut(), &up).unwrap();
 
     let down = export_changes(&b.conn(), b.cursor).unwrap();
     if let Some(last) = down.iter().map(|c| c.seq).max() {
@@ -116,7 +127,7 @@ fn sync(a: &mut Side, b: &mut Side) -> Vec<Conflict> {
     // edited in the same window, `a`'s edit is applied on `b` and then dropped
     // again as an orphan, so `b`'s delete reaches `a` as a conflict, by
     // design. Whether the copies converge is what the tests check.
-    let _back = apply_changes(&mut a.conn(), &down).unwrap();
+    let _back = apply_changes(&mut a.conn_mut(), &down).unwrap();
     report.conflicts
 }
 
@@ -186,26 +197,6 @@ fn random_edit(side: &Side, rng: &mut Lcg, step: usize) {
 }
 
 #[test]
-fn install_creates_triggers_and_logs_edits() {
-    let (a, b) = pair();
-    let before = last_seq(&a.conn()).unwrap();
-    let list_id = a.fleet.list_outline_lists().unwrap()[0].id;
-    a.apply(OutlineMutation::CreateNode {
-        node_id: None,
-        list_id,
-        parent_id: None,
-        anchor_id: None,
-        position: CreatePosition::Below,
-        title: "one".into(),
-    });
-    assert!(last_seq(&a.conn()).unwrap() > before);
-    let changes = export_changes(&a.conn(), before).unwrap();
-    assert!(changes.iter().any(|c| c.table == "nodes" && c.before.is_none()));
-    let _ = std::fs::remove_dir_all(&a.root);
-    let _ = std::fs::remove_dir_all(&b.root);
-}
-
-#[test]
 fn applied_changes_are_not_logged() {
     let (mut a, mut b) = pair();
     random_edit(&a, &mut Lcg(7), 0);
@@ -229,11 +220,13 @@ fn changes_applied_from_a_client_reach_the_others_but_not_it() {
         position: CreatePosition::Below,
         title: "from a".into(),
     });
+    // Installing created the triggers: the edit is logged, as an insert.
+    assert!(last_seq(&a.conn()).unwrap() > a.cursor, "the edit was not logged");
     let changes = export_changes(&a.conn(), a.cursor).unwrap();
-    assert!(!changes.is_empty());
+    assert!(changes.iter().any(|c| c.table == "nodes" && c.before.is_none()), "no node insert logged");
     // `b` is the hub; `a` is client "one".
     let hub_before = last_seq(&b.conn()).unwrap();
-    apply_changes_from(&mut b.conn(), &changes, "one").unwrap();
+    apply_changes_from(&mut b.conn_mut(), &changes, "one").unwrap();
     assert!(last_seq(&b.conn()).unwrap() > hub_before, "logged at the hub");
     assert!(export_changes_for(&b.conn(), hub_before, Some("one")).unwrap().is_empty(), "no echo");
     let others = export_changes_for(&b.conn(), hub_before, Some("two")).unwrap();
@@ -308,9 +301,11 @@ fn a_snapshot_and_its_restore_copy_megabytes_at_once() {
         let conn = Connection::open(&db).unwrap();
         conn.execute_batch("CREATE TABLE blobs (b BLOB); PRAGMA page_size = 4096;").unwrap();
         let chunk = vec![7u8; 4000];
+        let tx = conn.unchecked_transaction().unwrap();
         for _ in 0..2000 {
-            conn.execute("INSERT INTO blobs (b) VALUES (?1)", [&chunk]).unwrap();
+            tx.execute("INSERT INTO blobs (b) VALUES (?1)", [&chunk]).unwrap();
         }
+        tx.commit().unwrap();
     }
     let pages: i64 = Connection::open(&db).unwrap().query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
     assert!(pages >= 2000, "{pages} pages: the paced copy would take 40 s");
@@ -437,7 +432,7 @@ fn swapping_obligation_ordinals_keeps_plan_step_links() {
 
 #[test]
 fn every_synced_table_has_an_owner_rule() {
-    let (a, b) = pair();
+    let a = alone("owner");
     let conn = a.conn();
     for table in SYNCED_TABLES {
         let Some(info) = table_info(&conn, table).unwrap() else {
@@ -451,7 +446,6 @@ fn every_synced_table_has_an_owner_rule() {
         );
     }
     let _ = std::fs::remove_dir_all(&a.root);
-    let _ = std::fs::remove_dir_all(&b.root);
 }
 
 /// `root` ⟶ (`node` ⟶ `child`, `sibling`), with an obligation on each of the
@@ -540,150 +534,176 @@ fn texts(conn: &Connection, sql: &str) -> Vec<String> {
     out
 }
 
+/// One tree and one pair of stores for everything a node's slice, scoped feed
+/// and confinement do with it.
 #[test]
-fn a_slice_holds_the_node_and_what_it_inherits_and_nothing_else() {
+fn a_node_slice_feed_and_confined_writes_cover_the_node_and_what_it_carries() {
     let (a, b) = pair();
     let t = tree(&a);
-    let out = a.root.join("slice.db");
-    let info = slice::snapshot_slice(a.fleet.paths().db(), t.node, &out).unwrap();
-    assert_eq!(info.slice_id, format!("{}/{}", t.root, t.node));
-    assert_eq!(info.last_seq, last_seq(&a.conn()).unwrap());
 
-    let conn = Connection::open(&out).unwrap();
-    assert_eq!(texts(&conn, "SELECT title FROM nodes"), ["node", "root"]);
-    assert_eq!(texts(&conn, "SELECT body FROM node_obligations"), ["node requirement", "root constraint"]);
-    assert_eq!(texts(&conn, "SELECT body FROM node_plan_steps"), ["node step"]);
-    assert_eq!(texts(&conn, "SELECT body FROM conversation_turns"), ["node turn"]);
-    assert_eq!(texts(&conn, "SELECT slug FROM lists").len(), 1);
-    let logged: i64 = conn.query_row("SELECT COUNT(*) FROM sync_changes", [], |r| r.get(0)).unwrap();
-    assert_eq!(logged, 0, "a slice starts with an empty change log");
-    assert_eq!(slice::slice_info(&conn).unwrap(), Some(info));
-    // Its triggers are back: a write is logged.
-    conn.execute("UPDATE nodes SET title = 'renamed' WHERE id = ?1", [t.node.as_bytes().to_vec()]).unwrap();
-    assert_eq!(last_seq(&conn).unwrap(), 1);
-    let _ = (t.sibling, t.child, t.node_conversation, t.sibling_conversation);
-    let _ = std::fs::remove_dir_all(&a.root);
-    let _ = std::fs::remove_dir_all(&b.root);
-}
-
-#[test]
-fn a_slice_copies_a_row_outside_it_that_a_row_in_it_references() {
-    let (a, b) = pair();
-    let t = tree(&a);
-    // A verdict on the node's obligation, recorded in the sibling's conversation.
-    let conn = a.conn();
-    let obligation: Vec<u8> = conn
-        .query_row("SELECT id FROM node_obligations WHERE node_id = ?1", [t.node.as_bytes().to_vec()], |r| r.get(0))
-        .unwrap();
-    conn.execute(
-        "INSERT INTO obligation_verdicts (node_id, obligation_id, conversation_id, status, evidence, created_at)
-         VALUES (?1, ?2, ?3, 'verified', 'seen', 0)",
-        rusqlite::params![t.node.as_bytes().to_vec(), obligation, t.sibling_conversation.as_bytes().to_vec()],
-    )
-    .unwrap();
-    let out = a.root.join("slice.db");
-    slice::snapshot_slice(a.fleet.paths().db(), t.node, &out).unwrap();
-    let slice = Connection::open(&out).unwrap();
-    assert_eq!(texts(&slice, "SELECT evidence FROM obligation_verdicts"), ["seen"]);
-    let conversations: i64 = slice.query_row("SELECT COUNT(*) FROM conversations", [], |r| r.get(0)).unwrap();
-    assert_eq!(conversations, 2, "the node's own and the one its verdict names");
-    assert_eq!(texts(&slice, "SELECT body FROM conversation_turns"), ["node turn"], "not that one's turns");
-    let _ = std::fs::remove_dir_all(&a.root);
-    let _ = std::fs::remove_dir_all(&b.root);
-}
-
-#[test]
-fn a_scoped_feed_has_the_nodes_changes_and_what_its_tags_carry() {
-    let (a, b) = pair();
-    let t = tree(&a);
-    let after = last_seq(&a.conn()).unwrap();
-    obligation(&a, t.root, "new root constraint");
-    obligation(&a, t.node, "new node requirement");
-    obligation(&a, t.sibling, "new sibling requirement");
-    obligation(&a, t.child, "new child requirement");
+    // Step "slice contents": a slice holds the node and what it inherits, and
+    // nothing else.
     {
-        use crate::conversation::{ConversationRepo, TurnRole};
+        let out = a.root.join("slice.db");
+        let info = slice::snapshot_slice(a.fleet.paths().db(), t.node, &out).unwrap();
+        assert_eq!(info.slice_id, format!("{}/{}", t.root, t.node), "slice contents");
+        assert_eq!(info.last_seq, last_seq(&a.conn()).unwrap(), "slice contents");
+
+        let conn = Connection::open(&out).unwrap();
+        assert_eq!(texts(&conn, "SELECT title FROM nodes"), ["node", "root"], "slice contents");
+        assert_eq!(texts(&conn, "SELECT body FROM node_obligations"), ["node requirement", "root constraint"], "slice contents");
+        assert_eq!(texts(&conn, "SELECT body FROM node_plan_steps"), ["node step"], "slice contents");
+        assert_eq!(texts(&conn, "SELECT body FROM conversation_turns"), ["node turn"], "slice contents");
+        assert_eq!(texts(&conn, "SELECT slug FROM lists").len(), 1, "slice contents");
+        let logged: i64 = conn.query_row("SELECT COUNT(*) FROM sync_changes", [], |r| r.get(0)).unwrap();
+        assert_eq!(logged, 0, "slice contents: a slice starts with an empty change log");
+        assert_eq!(slice::slice_info(&conn).unwrap(), Some(info), "slice contents");
+        // Its triggers are back: a write is logged.
+        conn.execute("UPDATE nodes SET title = 'renamed' WHERE id = ?1", [t.node.as_bytes().to_vec()]).unwrap();
+        assert_eq!(last_seq(&conn).unwrap(), 1, "slice contents: the slice's triggers are back");
+    }
+
+    // Step "referenced row": a slice copies a row outside it that a row in it
+    // references.
+    {
+        // A verdict on the node's obligation, recorded in the sibling's conversation.
         let conn = a.conn();
-        let repo = ConversationRepo::new(&conn);
-        repo.append_turn(t.node_conversation, TurnRole::Agent, "node reply").unwrap();
-        repo.append_turn(t.sibling_conversation, TurnRole::Agent, "sibling reply").unwrap();
+        let obligation: Vec<u8> = conn
+            .query_row("SELECT id FROM node_obligations WHERE node_id = ?1", [t.node.as_bytes().to_vec()], |r| r.get(0))
+            .unwrap();
+        conn.execute(
+            "INSERT INTO obligation_verdicts (node_id, obligation_id, conversation_id, status, evidence, created_at)
+             VALUES (?1, ?2, ?3, 'verified', 'seen', 0)",
+            rusqlite::params![t.node.as_bytes().to_vec(), obligation, t.sibling_conversation.as_bytes().to_vec()],
+        )
+        .unwrap();
+        let out = a.root.join("slice-referenced.db");
+        slice::snapshot_slice(a.fleet.paths().db(), t.node, &out).unwrap();
+        let slice = Connection::open(&out).unwrap();
+        assert_eq!(texts(&slice, "SELECT evidence FROM obligation_verdicts"), ["seen"], "referenced row");
+        let conversations: i64 = slice.query_row("SELECT COUNT(*) FROM conversations", [], |r| r.get(0)).unwrap();
+        assert_eq!(conversations, 2, "referenced row: the node's own and the one its verdict names");
+        assert_eq!(texts(&slice, "SELECT body FROM conversation_turns"), ["node turn"], "referenced row: not that one's turns");
     }
-    a.apply(OutlineMutation::CreatePlanStep { step_id: None, node_id: t.root, after_id: None, before: false, body: "root step".into() });
 
-    let conn = a.conn();
-    let scope = slice::Scope::for_node(&conn, "", t.node).unwrap();
-    let changes = export_changes_in(&conn, after, None, Some(&scope)).unwrap();
-    let bodies: Vec<String> = changes
-        .iter()
-        .filter_map(|c| match c.after.as_ref()?.get("body")? {
-            SqlValue::Text(s) => Some(s.clone()),
-            _ => None,
-        })
-        .collect();
-    for expected in ["new node requirement", "new root constraint", "node reply"] {
-        assert!(bodies.iter().any(|b| b == expected), "{expected} missing from {bodies:?}");
+    // Step "scoped feed": the node's changes and what its tags carry.
+    {
+        let after = last_seq(&a.conn()).unwrap();
+        obligation(&a, t.root, "new root constraint");
+        obligation(&a, t.node, "new node requirement");
+        obligation(&a, t.sibling, "new sibling requirement");
+        obligation(&a, t.child, "new child requirement");
+        {
+            use crate::conversation::{ConversationRepo, TurnRole};
+            let conn = a.conn();
+            let repo = ConversationRepo::new(&conn);
+            repo.append_turn(t.node_conversation, TurnRole::Agent, "node reply").unwrap();
+            repo.append_turn(t.sibling_conversation, TurnRole::Agent, "sibling reply").unwrap();
+        }
+        a.apply(OutlineMutation::CreatePlanStep { step_id: None, node_id: t.root, after_id: None, before: false, body: "root step".into() });
+
+        let conn = a.conn();
+        let scope = slice::Scope::for_node(&conn, "", t.node).unwrap();
+        let changes = export_changes_in(&conn, after, None, Some(&scope)).unwrap();
+        let bodies: Vec<String> = changes
+            .iter()
+            .filter_map(|c| match c.after.as_ref()?.get("body")? {
+                SqlValue::Text(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect();
+        for expected in ["new node requirement", "new root constraint", "node reply"] {
+            assert!(bodies.iter().any(|b| b == expected), "scoped feed: {expected} missing from {bodies:?}");
+        }
+        for left_out in ["new sibling requirement", "new child requirement", "sibling reply", "root step"] {
+            assert!(!bodies.iter().any(|b| b == left_out), "scoped feed: {left_out} in {bodies:?}");
+        }
+        let everything = export_changes(&conn, after).unwrap();
+        assert!(everything.len() > changes.len(), "scoped feed: nothing was left out");
     }
-    for left_out in ["new sibling requirement", "new child requirement", "sibling reply", "root step"] {
-        assert!(!bodies.iter().any(|b| b == left_out), "{left_out} in {bodies:?}");
+
+    // Step "resolvers": what a node inherits reads the same from its slice as
+    // from the whole database: every resolver the supervisor (and the `pr`,
+    // `secrets` and `db` nouns) reads up the ancestor chain.
+    {
+        a.apply(OutlineMutation::EnableCapabilities {
+            node_id: t.root,
+            capabilities: vec![Capability::Files, Capability::Agent, Capability::Environment, Capability::LifecycleConfig],
+        });
+        let out = a.root.join("slice-resolvers.db");
+        slice::snapshot_slice(a.fleet.paths().db(), t.node, &out).unwrap();
+        let resolve = |conn: &Connection| -> Vec<String> {
+            let id = t.node.to_string();
+            vec![
+                format!("{:?}", crate::relationships::node_tags(conn, t.node, None).unwrap()),
+                format!("{:?}", crate::fleet::node_actions::resolve_files_for_node(conn, &id).unwrap()),
+                format!("{:?}", crate::fleet::node_actions::resolve_agent_for_node(conn, &id).unwrap()),
+                format!("{:?}", crate::environment::resolve(conn, t.node).unwrap()),
+                format!("{:?}", crate::lifecycle_config::resolve(conn, t.node, "implement").unwrap()),
+                format!("{:?}", crate::outline::ancestor_chain(conn, t.node).unwrap()),
+            ]
+        };
+        let whole = resolve(&a.conn());
+        assert!(whole[0].contains("root constraint"), "resolvers: the fixture's tag carries an obligation: {}", whole[0]);
+        assert!(whole[1].starts_with("Some"), "resolvers: the fixture inherits Files: {}", whole[1]);
+        assert_eq!(resolve(&Connection::open(&out).unwrap()), whole, "resolvers");
     }
-    let everything = export_changes(&conn, after).unwrap();
-    assert!(everything.len() > changes.len());
-    let _ = std::fs::remove_dir_all(&a.root);
-    let _ = std::fs::remove_dir_all(&b.root);
-}
 
-#[test]
-fn a_supervisors_changes_outside_its_node_are_refused() {
-    let (a, b) = pair();
-    let t = tree(&a);
-    // `b` is the orchestrator, with the same tree.
-    let changes = export_changes(&a.conn(), 0).unwrap();
-    apply_changes(&mut b.conn(), &changes).unwrap();
+    // Step "confined writes": a supervisor's changes outside its node are
+    // refused. No earlier step has touched `b`.
+    {
+        // `b` is the orchestrator, with the same tree.
+        let changes = export_changes(&a.conn(), 0).unwrap();
+        apply_changes(&mut b.conn_mut(), &changes).unwrap();
 
-    let after = last_seq(&a.conn()).unwrap();
-    obligation(&a, t.sibling, "written by the node's supervisor");
-    let outside = export_changes(&a.conn(), after).unwrap();
-    let err = apply_changes_confined(&mut b.conn(), &outside, "supervisor-x", t.node).unwrap_err();
-    assert!(format!("{err:#}").contains("node_obligations"), "{err:#}");
-    assert!(texts(&b.conn(), "SELECT body FROM node_obligations").iter().all(|s| s != "written by the node's supervisor"));
+        let after = last_seq(&a.conn()).unwrap();
+        obligation(&a, t.sibling, "written by the node's supervisor");
+        let outside = export_changes(&a.conn(), after).unwrap();
+        let err = apply_changes_confined(&mut b.conn_mut(), &outside, "supervisor-x", t.node).unwrap_err();
+        assert!(format!("{err:#}").contains("node_obligations"), "confined writes: {err:#}");
+        assert!(texts(&b.conn(), "SELECT body FROM node_obligations").iter().all(|s| s != "written by the node's supervisor"), "confined writes: the refused row landed");
 
-    let after = last_seq(&a.conn()).unwrap();
-    obligation(&a, t.node, "its own");
-    obligation(&a, t.child, "under it");
-    let inside = export_changes(&a.conn(), after).unwrap();
-    apply_changes_confined(&mut b.conn(), &inside, "supervisor-x", t.node).unwrap();
-    let _ = std::fs::remove_dir_all(&a.root);
-    let _ = std::fs::remove_dir_all(&b.root);
-}
+        let after = last_seq(&a.conn()).unwrap();
+        obligation(&a, t.node, "its own");
+        obligation(&a, t.child, "under it");
+        let inside = export_changes(&a.conn(), after).unwrap();
+        apply_changes_confined(&mut b.conn_mut(), &inside, "supervisor-x", t.node).expect("confined writes: its own node's");
+    }
 
-/// What a node inherits reads the same from its slice as from the whole
-/// database: every resolver the supervisor (and the `pr`, `secrets` and
-/// `db` nouns) reads up the ancestor chain.
-#[test]
-fn the_resolvers_answer_the_same_on_a_slice() {
-    let (a, b) = pair();
-    let t = tree(&a);
-    a.apply(OutlineMutation::EnableCapabilities {
-        node_id: t.root,
-        capabilities: vec![Capability::Files, Capability::Agent, Capability::Environment, Capability::LifecycleConfig],
-    });
-    let out = a.root.join("slice.db");
-    slice::snapshot_slice(a.fleet.paths().db(), t.node, &out).unwrap();
-    let resolve = |conn: &Connection| -> Vec<String> {
-        let id = t.node.to_string();
-        vec![
-            format!("{:?}", crate::relationships::node_tags(conn, t.node, None).unwrap()),
-            format!("{:?}", crate::fleet::node_actions::resolve_files_for_node(conn, &id).unwrap()),
-            format!("{:?}", crate::fleet::node_actions::resolve_agent_for_node(conn, &id).unwrap()),
-            format!("{:?}", crate::environment::resolve(conn, t.node).unwrap()),
-            format!("{:?}", crate::lifecycle_config::resolve(conn, t.node, "implement").unwrap()),
-            format!("{:?}", crate::outline::ancestor_chain(conn, t.node).unwrap()),
-        ]
-    };
-    let whole = resolve(&a.conn());
-    assert!(whole[0].contains("root constraint"), "the fixture's tag carries an obligation: {}", whole[0]);
-    assert!(whole[1].starts_with("Some"), "the fixture inherits Files: {}", whole[1]);
-    assert_eq!(resolve(&Connection::open(&out).unwrap()), whole);
+    // Step "links" (last: it deletes a starter link type): a slice carries the
+    // links its node starts and every type and tag effect.
+    {
+        let outgoing = define_and_link(&a, t.node, t.sibling);
+        {
+            use crate::relationships::{Op, run_op};
+            let conn = a.conn();
+            run_op(&conn, "user", &Op::Link { type_id: outgoing, from: t.sibling, to: vec![t.node], at: 7 }).unwrap();
+            run_op(&conn, "user", &Op::Link { type_id: outgoing, from: t.child, to: vec![t.sibling], at: 8 }).unwrap();
+        }
+        let out = a.root.join("slice-links.db");
+        slice::snapshot_slice(a.fleet.paths().db(), t.node, &out).unwrap();
+        let slice = Connection::open(&out).unwrap();
+        let links = crate::relationships::links(&slice).unwrap();
+        assert_eq!(links.len(), 1, "links: the link the node starts, not the one that ends at it nor another node's");
+        assert_eq!((links[0].from, links[0].to), (t.node, t.sibling), "links");
+        assert_eq!(crate::relationships::types(&slice).unwrap(), crate::relationships::types(&a.conn()).unwrap(), "links: every type");
+        assert_eq!(crate::relationships::tag_effects(&slice).unwrap().len(), 1, "links: every tag effect");
+        // A starter the user deleted stays deleted in a slice cut afterwards.
+        let blocked = type_named(&a.conn(), "Blocked by").id;
+        a.conn().execute("DELETE FROM relationship_types WHERE id = ?1", [blocked.as_bytes().to_vec()]).unwrap();
+        let again = a.root.join("slice2.db");
+        slice::snapshot_slice(a.fleet.paths().db(), t.node, &again).unwrap();
+        assert!(crate::relationships::types(&Connection::open(&again).unwrap()).unwrap().iter().all(|t| t.name != "Blocked by"), "links: a deleted starter came back");
+        // The scoped feed is the same rule.
+        let conn = a.conn();
+        let scope = slice::Scope::for_node(&conn, "", t.node).unwrap();
+        let cursor = last_seq(&conn).unwrap();
+        crate::relationships::run_op(&conn, "user", &crate::relationships::Op::Link { type_id: outgoing, from: t.node, to: vec![t.child], at: 9 }).unwrap();
+        crate::relationships::run_op(&conn, "user", &crate::relationships::Op::Link { type_id: outgoing, from: t.sibling, to: vec![t.child], at: 10 }).unwrap();
+        let feed = export_changes_in(&conn, cursor, None, Some(&scope)).unwrap();
+        let linked: Vec<_> = feed.iter().filter(|c| c.table == "item_links").collect();
+        assert_eq!(linked.len(), 1, "links: the scoped feed");
+    }
     let _ = std::fs::remove_dir_all(&a.root);
     let _ = std::fs::remove_dir_all(&b.root);
 }
@@ -694,22 +714,21 @@ fn log_count(conn: &Connection) -> i64 {
 
 #[test]
 fn a_snapshot_leaves_the_change_log_out_but_keeps_its_numbering() {
-    let (a, b) = pair();
+    let a = alone("log-out");
     random_edit(&a, &mut Lcg(3), 0);
     let _ = a.fleet.writer().flush();
     assert!(log_count(&a.conn()) > 0);
-    let snap = b.root.join("again.db");
+    let snap = a.root.join("again.db");
     snapshot(a.fleet.paths().db(), &snap).unwrap();
     let copy = Connection::open(&snap).unwrap();
     assert_eq!(log_count(&copy), 0);
     assert_eq!(last_seq(&copy).unwrap(), last_seq(&a.conn()).unwrap());
     let _ = std::fs::remove_dir_all(&a.root);
-    let _ = std::fs::remove_dir_all(&b.root);
 }
 
 #[test]
 fn pruning_sent_entries_keeps_later_ones_and_the_numbering() {
-    let (a, b) = pair();
+    let a = alone("prune");
     random_edit(&a, &mut Lcg(5), 0);
     let _ = a.fleet.writer().flush();
     let conn = a.conn();
@@ -735,7 +754,6 @@ fn pruning_sent_entries_keeps_later_ones_and_the_numbering() {
     assert!(last_seq(&conn).unwrap() > last);
     assert!(!export_changes(&conn, last).unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&a.root);
-    let _ = std::fs::remove_dir_all(&b.root);
 }
 
 #[test]
@@ -762,7 +780,7 @@ fn a_change_the_receiver_refuses_is_recorded_and_the_rest_apply() {
         1,
         Change { seq: 999, node_id: None, table: "nodes".into(), key: key.clone(), before: None, after: Some(key) },
     );
-    let report = apply_changes_from(&mut b.conn(), &changes, "one").unwrap();
+    let report = apply_changes_from(&mut b.conn_mut(), &changes, "one").unwrap();
     assert_eq!(report.rejected, 1);
     assert_eq!(report.applied, good);
     assert_eq!(report.reject_errors.len(), 1);
@@ -834,13 +852,13 @@ fn a_late_update_of_a_removed_cloud_node_row_does_not_bring_it_back() {
     let down = export_changes(&b.conn(), b.cursor).unwrap();
     b.cursor = down.iter().map(|c| c.seq).max().unwrap_or(b.cursor);
     assert!(down.iter().any(|c| c.table == "cloud_nodes"), "the update is in the feed");
-    let report = apply_changes(&mut a.conn(), &down).unwrap();
+    let report = apply_changes(&mut a.conn_mut(), &down).unwrap();
     assert_eq!(report.revival_dropped, vec![node], "the dropped revival is reported");
     assert!(
         crate::cloud_nodes::get(&a.conn(), node).unwrap().is_none(),
         "the removed row is not created again from a pull"
     );
-    apply_changes(&mut b.conn(), &up).unwrap();
+    apply_changes(&mut b.conn_mut(), &up).unwrap();
     assert!(crate::cloud_nodes::get(&b.conn(), node).unwrap().is_none(), "the removal reached the other side");
     let _ = std::fs::remove_dir_all(&a.root);
     let _ = std::fs::remove_dir_all(&b.root);
@@ -896,7 +914,7 @@ fn confined_context_catalog_requires_an_owned_turn_and_preserves_the_first_sampl
     let (mut source, mut target) = pair();
     let node = create_node(&source, None, "Opening context");
     sync(&mut source, &mut target);
-    let mut receiver = target.conn();
+    let mut receiver = target.conn_mut();
     let sender = source.conn();
     let cursor = last_seq(&sender).unwrap();
     let conversation = Uuid::new_v4();
@@ -948,8 +966,7 @@ fn alone(tag: &str) -> Side {
     let fleet = FleetStore::open_without_reload(&root).unwrap();
     fleet.enqueue_outline(OutlineMutation::CreateList { slug: "t".into(), title: "T".into() }).unwrap();
     fleet.writer().flush().unwrap();
-    let cursor = last_seq(&Connection::open(fleet.paths().db()).unwrap()).unwrap();
-    Side { root, fleet, cursor }
+    Side::new(root, fleet)
 }
 
 fn type_named(conn: &Connection, name: &str) -> crate::relationships::RelationshipType {
@@ -1022,101 +1039,8 @@ fn define_and_link_type_only(side: &Side) {
     .unwrap();
 }
 
-#[test]
-fn a_slice_carries_the_links_its_node_starts_and_every_type_and_tag_effect() {
-    let (a, b) = pair();
-    let t = tree(&a);
-    let outgoing = define_and_link(&a, t.node, t.sibling);
-    {
-        use crate::relationships::{Op, run_op};
-        let conn = a.conn();
-        run_op(&conn, "user", &Op::Link { type_id: outgoing, from: t.sibling, to: vec![t.node], at: 7 }).unwrap();
-        run_op(&conn, "user", &Op::Link { type_id: outgoing, from: t.child, to: vec![t.sibling], at: 8 }).unwrap();
-    }
-    let out = a.root.join("slice.db");
-    slice::snapshot_slice(a.fleet.paths().db(), t.node, &out).unwrap();
-    let slice = Connection::open(&out).unwrap();
-    let links = crate::relationships::links(&slice).unwrap();
-    assert_eq!(links.len(), 1, "the link the node starts, not the one that ends at it nor another node's");
-    assert_eq!((links[0].from, links[0].to), (t.node, t.sibling));
-    assert_eq!(crate::relationships::types(&slice).unwrap(), crate::relationships::types(&a.conn()).unwrap());
-    assert_eq!(crate::relationships::tag_effects(&slice).unwrap().len(), 1);
-    // A starter the user deleted stays deleted in a slice cut afterwards.
-    let blocked = type_named(&a.conn(), "Blocked by").id;
-    a.conn().execute("DELETE FROM relationship_types WHERE id = ?1", [blocked.as_bytes().to_vec()]).unwrap();
-    let again = a.root.join("slice2.db");
-    slice::snapshot_slice(a.fleet.paths().db(), t.node, &again).unwrap();
-    assert!(crate::relationships::types(&Connection::open(&again).unwrap()).unwrap().iter().all(|t| t.name != "Blocked by"));
-    // The scoped feed is the same rule.
-    let conn = a.conn();
-    let scope = slice::Scope::for_node(&conn, "", t.node).unwrap();
-    let cursor = last_seq(&conn).unwrap();
-    crate::relationships::run_op(&conn, "user", &crate::relationships::Op::Link { type_id: outgoing, from: t.node, to: vec![t.child], at: 9 }).unwrap();
-    crate::relationships::run_op(&conn, "user", &crate::relationships::Op::Link { type_id: outgoing, from: t.sibling, to: vec![t.child], at: 10 }).unwrap();
-    let feed = export_changes_in(&conn, cursor, None, Some(&scope)).unwrap();
-    let linked: Vec<_> = feed.iter().filter(|c| c.table == "item_links").collect();
-    assert_eq!(linked.len(), 1);
-    let _ = std::fs::remove_dir_all(&a.root);
-    let _ = std::fs::remove_dir_all(&b.root);
-}
-
 fn rejects(conn: &Connection) -> i64 {
     conn.query_row("SELECT COUNT(*) FROM sync_rejects", [], |r| r.get(0)).unwrap_or(0)
-}
-
-#[test]
-fn the_same_link_made_on_two_machines_is_one_row_and_nothing_is_rejected() {
-    use crate::relationships::{Op, link_id, run_op};
-    let (mut a, mut b) = pair();
-    let from = create_node(&a, None, "from");
-    let to = create_node(&a, None, "to");
-    sync(&mut a, &mut b);
-    let exercised = type_named(&a.conn(), "Exercised by").id;
-    // Each machine links the same pair while apart; one also links another.
-    for (side, at) in [(&a, 10), (&b, 11)] {
-        run_op(&side.conn(), "user", &Op::Link { type_id: exercised, from, to: vec![to], at }).unwrap();
-    }
-    run_op(&b.conn(), "agent", &Op::Link { type_id: exercised, from: to, to: vec![from], at: 12 }).unwrap();
-    sync(&mut a, &mut b);
-    sync(&mut a, &mut b);
-    for side in [&a, &b] {
-        let links = crate::relationships::links(&side.conn()).unwrap();
-        assert_eq!(links.len(), 2, "{links:?}");
-        assert!(links.iter().any(|l| l.id == link_id(exercised, from, to)));
-        assert_eq!(rejects(&side.conn()), 0);
-    }
-    assert_eq!(dump(&a.conn())["item_links"], dump(&b.conn())["item_links"]);
-    // Unlinking on one side removes the one row on both.
-    let id = link_id(exercised, from, to);
-    run_op(&a.conn(), "user", &Op::Unlink { id }).unwrap();
-    sync(&mut a, &mut b);
-    sync(&mut a, &mut b);
-    assert_eq!(crate::relationships::links(&b.conn()).unwrap().len(), 1);
-    let _ = std::fs::remove_dir_all(&a.root);
-    let _ = std::fs::remove_dir_all(&b.root);
-}
-
-#[test]
-fn the_same_tag_effect_made_on_two_machines_is_one_row() {
-    use crate::relationships::{Op, run_op};
-    let (mut a, mut b) = pair();
-    for (side, at) in [(&a, 1), (&b, 2)] {
-        run_op(&side.conn(), "user", &Op::PutTagEffect {
-            tag: "Dense".into(), obligation_id: "CON-DENSE-01".into(),
-            obligation_text: "Fit more on screen".into(), applies_to_kinds: vec![], kind: None, phase: None, at,
-        })
-        .unwrap();
-    }
-    sync(&mut a, &mut b);
-    sync(&mut a, &mut b);
-    for side in [&a, &b] {
-        let effects = crate::relationships::tag_effects(&side.conn()).unwrap();
-        assert_eq!(effects.iter().filter(|e| e.tag == "Dense").count(), 1);
-        assert_eq!(rejects(&side.conn()), 0);
-    }
-    assert_eq!(dump(&a.conn())["tag_effects"], dump(&b.conn())["tag_effects"]);
-    let _ = std::fs::remove_dir_all(&a.root);
-    let _ = std::fs::remove_dir_all(&b.root);
 }
 
 #[test]
@@ -1147,6 +1071,16 @@ fn settle(a: &mut Side, b: &mut Side) {
     }
 }
 
+/// A reject is reported by name, not only counted.
+fn assert_no_rejects(a: &Side, b: &Side, step: &str) {
+    for (name, side) in [("a", a), ("b", b)] {
+        let conn = side.conn();
+        let mut stmt = conn.prepare("SELECT tbl || ' ' || op || ' ' || row_key || ': ' || error FROM sync_rejects").unwrap();
+        let rejected: Vec<String> = stmt.query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        assert!(rejected.is_empty(), "{step}: rejects on {name}: {rejected:#?}");
+    }
+}
+
 fn assert_equal_with_no_rejects(a: &Side, b: &Side) {
     assert_eq!(rejects(&a.conn()), 0, "rejects on a");
     assert_eq!(rejects(&b.conn()), 0, "rejects on b");
@@ -1155,6 +1089,170 @@ fn assert_equal_with_no_rejects(a: &Side, b: &Side) {
 
 fn count(conn: &Connection, sql: &str) -> i64 {
     conn.query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+/// Everything here is made on both machines while they are apart, then merged
+/// by the same syncs: what is one thing becomes one row, what is two stays two,
+/// and nothing is rejected.
+#[test]
+fn things_made_on_two_machines_apart_merge_into_one_or_stay_two_with_no_rejects() {
+    use crate::outline::repos::NodeRepo;
+    use crate::relationships::{Op, link_id, run_op};
+    let (mut a, mut b) = pair();
+
+    // Setup: the tasks both machines already have, and one overlay task each.
+    let from = create_node(&a, None, "from");
+    let to = create_node(&a, None, "to");
+    let shared = create_node(&a, None, "shared task");
+    let reviewed = create_node(&a, None, "reviewed");
+    let summarized = create_node(&a, None, "has a summary");
+    let overlay_one = create_node(&a, None, "overlay one");
+    let overlay_two = create_node(&b, None, "overlay two");
+    settle(&mut a, &mut b);
+    assert_no_rejects(&a, &b, "setup");
+
+    // Apart: two different tasks named alike (made before the "Work" list, so
+    // both go in the seeded one).
+    let one = create_node(&a, None, "Fix login");
+    let two = create_node(&b, None, "Fix login");
+    assert_ne!(one, two, "tasks named alike");
+
+    // Apart: slugs that differ only in case.
+    let x = create_node(&a, None, "x");
+    let y = create_node(&b, None, "y");
+    a.conn().execute("UPDATE nodes SET slug = 'Shared' WHERE id = ?1", [x.as_bytes().to_vec()]).unwrap();
+    b.conn().execute("UPDATE nodes SET slug = 'shared' WHERE id = ?1", [y.as_bytes().to_vec()]).unwrap();
+
+    // Apart: the same list, with a different node in each.
+    for side in [&a, &b] {
+        side.apply(OutlineMutation::CreateList { slug: "Work".into(), title: "Work".into() });
+    }
+    let list = |side: &Side| side.fleet.list_outline_lists().unwrap().into_iter().find(|l| l.slug == "Work").unwrap().id;
+    assert_eq!(list(&a), list(&b), "same list: the id comes from the slug");
+    for (side, title) in [(&a, "from a"), (&b, "from b")] {
+        side.apply(OutlineMutation::CreateNode {
+            node_id: None,
+            list_id: list(side),
+            parent_id: None,
+            anchor_id: None,
+            position: CreatePosition::Below,
+            title: title.into(),
+        });
+    }
+
+    // Apart: obligations and plan steps added at the same place.
+    for (side, text) in [(&a, "from a"), (&b, "from b")] {
+        obligation(side, shared, text);
+        side.apply(OutlineMutation::CreatePlanStep {
+            step_id: None,
+            node_id: shared,
+            after_id: None,
+            before: false,
+            body: text.into(),
+        });
+    }
+
+    // Apart: findings numbered alike.
+    for (side, text) in [(&a, "finding a"), (&b, "finding b")] {
+        side.conn()
+            .execute(
+                "INSERT INTO review_findings (id, node_id, seq, summary, status, created_at, updated_at)
+                 VALUES (?1, ?2, 1, ?3, 'open', 1, 1)",
+                rusqlite::params![Uuid::new_v4().as_bytes().to_vec(), reviewed.as_bytes().to_vec(), text],
+            )
+            .unwrap();
+    }
+
+    // Apart: a node's content of one type.
+    NodeRepo::new(&a.conn()).set_extra_content(summarized, "summary", "written on a").unwrap();
+    NodeRepo::new(&b.conn()).set_extra_content(summarized, "summary", "written on b").unwrap();
+
+    // Apart: each machine links the same pair; one also links another.
+    let exercised = type_named(&a.conn(), "Exercised by").id;
+    for (side, at) in [(&a, 10), (&b, 11)] {
+        run_op(&side.conn(), "user", &Op::Link { type_id: exercised, from, to: vec![to], at }).unwrap();
+    }
+    run_op(&b.conn(), "agent", &Op::Link { type_id: exercised, from: to, to: vec![from], at: 12 }).unwrap();
+
+    // Apart: the same tag effect.
+    for (side, at) in [(&a, 1), (&b, 2)] {
+        run_op(&side.conn(), "user", &Op::PutTagEffect {
+            tag: "Dense".into(), obligation_id: "CON-DENSE-01".into(),
+            obligation_text: "Fit more on screen".into(), applies_to_kinds: vec![], kind: None, phase: None, at,
+        })
+        .unwrap();
+    }
+
+    // Apart: two open overlay reviews for one project.
+    for (side, node) in [(&a, overlay_one), (&b, overlay_two)] {
+        side.conn()
+            .execute(
+                "INSERT INTO overlay_reviews (node_id, project, repository, upstream, evidence, created_at)
+                 VALUES (?1, 'proj', 'repo', 'abc', '[]', 1)",
+                [node.as_bytes().to_vec()],
+            )
+            .unwrap();
+    }
+
+    // Links and tag effects are one row after two syncs.
+    sync(&mut a, &mut b);
+    sync(&mut a, &mut b);
+    assert_no_rejects(&a, &b, "after two syncs");
+    for side in [&a, &b] {
+        let links = crate::relationships::links(&side.conn()).unwrap();
+        assert_eq!(links.len(), 2, "same link: {links:?}");
+        assert!(links.iter().any(|l| l.id == link_id(exercised, from, to)), "same link: {links:?}");
+        let effects = crate::relationships::tag_effects(&side.conn()).unwrap();
+        assert_eq!(effects.iter().filter(|e| e.tag == "Dense").count(), 1, "same tag effect");
+    }
+    assert_eq!(dump(&a.conn())["item_links"], dump(&b.conn())["item_links"], "same link");
+    assert_eq!(dump(&a.conn())["tag_effects"], dump(&b.conn())["tag_effects"], "same tag effect");
+
+    // The rest is checked once nothing moves any more.
+    sync(&mut a, &mut b);
+    assert_no_rejects(&a, &b, "after three syncs");
+    assert_eq!(dump(&a.conn()), dump(&b.conn()), "the copies differ after three syncs");
+    for side in [&a, &b] {
+        let conn = side.conn();
+        // Same list made twice: one list, both nodes.
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM lists WHERE slug = 'Work'"), 1, "same list");
+        assert_eq!(side.fleet.flatten_outline(list(side)).unwrap().len(), 2, "same list: its nodes stay two");
+        // Two different tasks named alike keep both.
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM nodes WHERE title = 'Fix login'"), 2, "tasks named alike");
+        assert_eq!(count(&conn, "SELECT COUNT(DISTINCT lower(slug)) FROM nodes WHERE title = 'Fix login'"), 2, "tasks named alike");
+        // Obligations and plan steps added at the same place all stay.
+        for table in ["node_obligations", "node_plan_steps"] {
+            let here = format!(
+                "FROM {table} WHERE node_id = x'{}' AND body IN ('from a', 'from b')",
+                shared.simple()
+            );
+            assert_eq!(count(&conn, &format!("SELECT COUNT(*) {here}")), 2, "same place: {table}");
+            assert_eq!(count(&conn, &format!("SELECT COUNT(DISTINCT ordinal) {here}")), 2, "same place: {table} ordinals");
+        }
+        // Findings numbered alike all stay.
+        let findings = format!("SELECT COUNT(DISTINCT seq) FROM review_findings WHERE node_id = x'{}'", reviewed.simple());
+        assert_eq!(count(&conn, &findings), 2, "findings numbered alike");
+    }
+    // A slug that differs only in case is not a reject, and both stay distinct.
+    assert_eq!(count(&a.conn(), "SELECT COUNT(DISTINCT lower(slug)) FROM nodes WHERE id IN (SELECT id FROM nodes WHERE title IN ('x', 'y'))"), 2, "slugs differing in case");
+    // One content of one type is one row.
+    let summaries = format!(
+        "SELECT COUNT(*) FROM node_extra_content WHERE node_id = x'{}' AND content_type = 'summary'",
+        summarized.simple()
+    );
+    assert_eq!(count(&a.conn(), &summaries), 1, "same content type");
+    // Two open overlay reviews: the smaller node's stays.
+    let kept: Vec<u8> = a.conn().query_row("SELECT node_id FROM overlay_reviews", [], |r| r.get(0)).unwrap();
+    assert_eq!(kept, [overlay_one, overlay_two].iter().min().unwrap().as_bytes().to_vec(), "overlay reviews");
+
+    // Last: unlinking on one side removes the one row on both.
+    let id = link_id(exercised, from, to);
+    run_op(&a.conn(), "user", &Op::Unlink { id }).unwrap();
+    sync(&mut a, &mut b);
+    sync(&mut a, &mut b);
+    assert_eq!(crate::relationships::links(&b.conn()).unwrap().len(), 1, "unlink");
+    let _ = std::fs::remove_dir_all(&a.root);
+    let _ = std::fs::remove_dir_all(&b.root);
 }
 
 /// Every unique constraint of a synced table beyond its primary key is in
@@ -1180,130 +1278,6 @@ fn every_unique_constraint_of_a_synced_table_is_audited() {
         assert!(SYNCED_TABLES.contains(&entry.table), "{} is not synced", entry.table);
     }
     let _ = std::fs::remove_dir_all(&a.root);
-}
-
-#[test]
-fn the_same_list_made_on_two_machines_is_one_list_and_its_nodes_stay_two() {
-    let (mut a, mut b) = pair();
-    for side in [&a, &b] {
-        side.apply(OutlineMutation::CreateList { slug: "Work".into(), title: "Work".into() });
-    }
-    let list = |side: &Side| side.fleet.list_outline_lists().unwrap().into_iter().find(|l| l.slug == "Work").unwrap().id;
-    assert_eq!(list(&a), list(&b), "the id comes from the slug");
-    for (side, title) in [(&a, "from a"), (&b, "from b")] {
-        side.apply(OutlineMutation::CreateNode {
-            node_id: None,
-            list_id: list(side),
-            parent_id: None,
-            anchor_id: None,
-            position: CreatePosition::Below,
-            title: title.into(),
-        });
-    }
-    settle(&mut a, &mut b);
-    assert_equal_with_no_rejects(&a, &b);
-    for side in [&a, &b] {
-        assert_eq!(count(&side.conn(), "SELECT COUNT(*) FROM lists WHERE slug = 'Work'"), 1);
-        assert_eq!(side.fleet.flatten_outline(list(side)).unwrap().len(), 2);
-    }
-    let _ = std::fs::remove_dir_all(&a.root);
-    let _ = std::fs::remove_dir_all(&b.root);
-}
-
-#[test]
-fn two_machines_that_name_two_different_tasks_alike_keep_both() {
-    let (mut a, mut b) = pair();
-    let one = create_node(&a, None, "Fix login");
-    let two = create_node(&b, None, "Fix login");
-    assert_ne!(one, two);
-    settle(&mut a, &mut b);
-    assert_equal_with_no_rejects(&a, &b);
-    for side in [&a, &b] {
-        assert_eq!(count(&side.conn(), "SELECT COUNT(*) FROM nodes WHERE title = 'Fix login'"), 2);
-        assert_eq!(count(&side.conn(), "SELECT COUNT(DISTINCT lower(slug)) FROM nodes WHERE title = 'Fix login'"), 2);
-    }
-    let _ = std::fs::remove_dir_all(&a.root);
-    let _ = std::fs::remove_dir_all(&b.root);
-}
-
-#[test]
-fn a_slug_that_differs_only_in_case_is_not_a_reject() {
-    let (mut a, mut b) = pair();
-    let one = create_node(&a, None, "x");
-    let two = create_node(&b, None, "y");
-    a.conn().execute("UPDATE nodes SET slug = 'Shared' WHERE id = ?1", [one.as_bytes().to_vec()]).unwrap();
-    b.conn().execute("UPDATE nodes SET slug = 'shared' WHERE id = ?1", [two.as_bytes().to_vec()]).unwrap();
-    settle(&mut a, &mut b);
-    assert_equal_with_no_rejects(&a, &b);
-    assert_eq!(count(&a.conn(), "SELECT COUNT(DISTINCT lower(slug)) FROM nodes WHERE id IN (SELECT id FROM nodes WHERE title IN ('x', 'y'))"), 2);
-    let _ = std::fs::remove_dir_all(&a.root);
-    let _ = std::fs::remove_dir_all(&b.root);
-}
-
-#[test]
-fn obligations_and_plan_steps_added_at_the_same_place_on_two_machines_all_stay() {
-    let (mut a, mut b) = pair();
-    let node = create_node(&a, None, "shared task");
-    sync(&mut a, &mut b);
-    for (side, text) in [(&a, "from a"), (&b, "from b")] {
-        obligation(side, node, text);
-        side.apply(OutlineMutation::CreatePlanStep {
-            step_id: None,
-            node_id: node,
-            after_id: None,
-            before: false,
-            body: text.into(),
-        });
-    }
-    settle(&mut a, &mut b);
-    assert_equal_with_no_rejects(&a, &b);
-    for side in [&a, &b] {
-        let conn = side.conn();
-        assert_eq!(count(&conn, "SELECT COUNT(*) FROM node_obligations WHERE body IN ('from a', 'from b')"), 2);
-        assert_eq!(count(&conn, "SELECT COUNT(DISTINCT ordinal) FROM node_obligations WHERE body IN ('from a', 'from b')"), 2);
-        assert_eq!(count(&conn, "SELECT COUNT(*) FROM node_plan_steps WHERE body IN ('from a', 'from b')"), 2);
-        assert_eq!(count(&conn, "SELECT COUNT(DISTINCT ordinal) FROM node_plan_steps WHERE body IN ('from a', 'from b')"), 2);
-    }
-    let _ = std::fs::remove_dir_all(&a.root);
-    let _ = std::fs::remove_dir_all(&b.root);
-}
-
-#[test]
-fn findings_numbered_alike_on_two_machines_all_stay() {
-    let (mut a, mut b) = pair();
-    let node = create_node(&a, None, "reviewed");
-    sync(&mut a, &mut b);
-    for (side, text) in [(&a, "finding a"), (&b, "finding b")] {
-        side.conn()
-            .execute(
-                "INSERT INTO review_findings (id, node_id, seq, summary, status, created_at, updated_at)
-                 VALUES (?1, ?2, 1, ?3, 'open', 1, 1)",
-                rusqlite::params![Uuid::new_v4().as_bytes().to_vec(), node.as_bytes().to_vec(), text],
-            )
-            .unwrap();
-    }
-    settle(&mut a, &mut b);
-    assert_equal_with_no_rejects(&a, &b);
-    for side in [&a, &b] {
-        assert_eq!(count(&side.conn(), "SELECT COUNT(DISTINCT seq) FROM review_findings"), 2);
-    }
-    let _ = std::fs::remove_dir_all(&a.root);
-    let _ = std::fs::remove_dir_all(&b.root);
-}
-
-#[test]
-fn a_nodes_content_of_one_type_written_on_two_machines_is_one_row() {
-    use crate::outline::repos::NodeRepo;
-    let (mut a, mut b) = pair();
-    let node = create_node(&a, None, "has a summary");
-    sync(&mut a, &mut b);
-    NodeRepo::new(&a.conn()).set_extra_content(node, "summary", "written on a").unwrap();
-    NodeRepo::new(&b.conn()).set_extra_content(node, "summary", "written on b").unwrap();
-    settle(&mut a, &mut b);
-    assert_equal_with_no_rejects(&a, &b);
-    assert_eq!(count(&a.conn(), "SELECT COUNT(*) FROM node_extra_content WHERE content_type = 'summary'"), 1);
-    let _ = std::fs::remove_dir_all(&a.root);
-    let _ = std::fs::remove_dir_all(&b.root);
 }
 
 #[test]
@@ -1386,29 +1360,6 @@ fn lessons_for_one_event_with_random_ids_are_settled_by_the_smaller_key_on_both_
     };
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0], ids.iter().min().unwrap().as_bytes().to_vec());
-    let _ = std::fs::remove_dir_all(&a.root);
-    let _ = std::fs::remove_dir_all(&b.root);
-}
-
-#[test]
-fn two_open_overlay_reviews_for_one_project_leave_the_smaller_node_on_both_machines() {
-    let (mut a, mut b) = pair();
-    let one = create_node(&a, None, "overlay one");
-    let two = create_node(&b, None, "overlay two");
-    settle(&mut a, &mut b);
-    for (side, node) in [(&a, one), (&b, two)] {
-        side.conn()
-            .execute(
-                "INSERT INTO overlay_reviews (node_id, project, repository, upstream, evidence, created_at)
-                 VALUES (?1, 'proj', 'repo', 'abc', '[]', 1)",
-                [node.as_bytes().to_vec()],
-            )
-            .unwrap();
-    }
-    settle(&mut a, &mut b);
-    assert_equal_with_no_rejects(&a, &b);
-    let kept: Vec<u8> = a.conn().query_row("SELECT node_id FROM overlay_reviews", [], |r| r.get(0)).unwrap();
-    assert_eq!(kept, [one, two].iter().min().unwrap().as_bytes().to_vec());
     let _ = std::fs::remove_dir_all(&a.root);
     let _ = std::fs::remove_dir_all(&b.root);
 }

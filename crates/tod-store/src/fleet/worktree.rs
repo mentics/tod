@@ -2954,20 +2954,26 @@ mod tests {
 
     /// A clone of a repository whose `feature` has one commit more than `main`.
     fn clone_with_remote_feature() -> (Workdir, String) {
-        let origin = Workdir::host(init_temp_repo());
-        git_in(&origin, &["switch", "-q", "feature"]);
-        git_in(&origin, &["commit", "-q", "--allow-empty", "-m", "pushed work"]);
-        let tip = git_in(&origin, &["rev-parse", "HEAD"]);
-        git_in(&origin, &["switch", "-q", "main"]);
-        let dir = crate::fleet::test_util::scratch_dir("tod-wt-clone-");
-        let out = StdCommand::new("git")
-            .args(["clone", "-q"])
-            .arg(origin.host_path().unwrap())
-            .arg(&dir)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
-        (Workdir::host(dir), tip)
+        let root = crate::fleet::test_util::scratch_dir("tod-wt-clone-");
+        tod_test_util::copy_of_repos("clone-with-remote-feature", &root, |root| {
+            let origin = root.join("origin");
+            fs::create_dir(&origin).unwrap();
+            make_temp_repo(&origin);
+            let origin = Workdir::host(origin);
+            git_in(&origin, &["switch", "-q", "feature"]);
+            git_in(&origin, &["commit", "-q", "--allow-empty", "-m", "pushed work"]);
+            git_in(&origin, &["switch", "-q", "main"]);
+            let out = StdCommand::new("git")
+                .args(["clone", "-q"])
+                .arg(origin.host_path().unwrap())
+                .arg(root.join("clone"))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        });
+        let clone = Workdir::host(root.join("clone"));
+        let tip = git_in(&clone, &["rev-parse", "origin/feature"]);
+        (clone, tip)
     }
 
     fn upstream_of(repo: &Workdir, branch: &str) -> Option<String> {
@@ -3413,16 +3419,26 @@ mod tests {
     }
 
     #[test]
-    fn an_uninitialized_nested_submodule_is_set_up_and_put_on_the_branch() {
+    fn new_worktrees_get_their_submodules_and_nested_ones_on_the_branch() {
         let (repo, dirs) = repo_with_nested_submodules();
         let data_root = crate::fleet::test_util::scratch_dir("tod-wt-data-");
-        // A bare `git worktree add`, like a pool worktree nobody initialized.
+        // Step 1: a new git worktree has its submodules.
+        let handle = git_worktree(&data_root, &repo, "with-sub").unwrap();
+        let subs = submodule_dirs(&handle.path).unwrap();
+        assert_eq!(subs.len(), 2, "step 1: submodules not initialized in {}", handle.path);
+        for sub in &subs {
+            assert!(run_git(sub, &["rev-parse", "HEAD"]).is_ok(), "step 1: {sub}");
+        }
+
+        // Step 2: a bare `git worktree add`, like a pool worktree nobody initialized.
         let bare = worktree_dest_for(&data_root, &repo, "bare").unwrap();
         run_git(&repo, &["worktree", "add", "-q", "--detach", &git_path_arg(&bare).unwrap()])
             .unwrap();
-        assert!(submodule_dirs(&bare).unwrap().is_empty());
+        assert!(submodule_dirs(&bare).unwrap().is_empty(), "step 2: not initialized yet");
         init_submodules(&bare).unwrap();
-        assert_eq!(submodule_dirs(&bare).unwrap().len(), 2);
+        assert_eq!(submodule_dirs(&bare).unwrap().len(), 2, "step 2");
+
+        // Step 3: ensure_worktree sets them up and puts them on the branch.
 
         let no_shared = |_: &str, _: &str| Ok(None);
         let settings = TodSettings::default();
@@ -3441,48 +3457,16 @@ mod tests {
             "tod-test",
         )
         .unwrap();
-        assert!(handle.warnings.is_empty(), "{:?}", handle.warnings);
+        assert!(handle.warnings.is_empty(), "step 3: {:?}", handle.warnings);
         let subs = submodule_dirs(&handle.path).unwrap();
-        assert_eq!(subs.len(), 2);
+        assert_eq!(subs.len(), 2, "step 3");
         for sub in &subs {
-            assert_eq!(current_branch(sub).as_deref(), Some("task/nested"), "{sub}");
+            assert_eq!(current_branch(sub).as_deref(), Some("task/nested"), "step 3: {sub}");
         }
 
         for dir in dirs {
             let _ = fs::remove_dir_all(dir);
         }
-        let _ = fs::remove_dir_all(&data_root);
-    }
-
-    #[test]
-    fn a_new_git_worktree_has_its_submodules() {
-        let sub = init_temp_repo();
-        let repo = Workdir::host(init_temp_repo());
-        let host = repo.host_path().unwrap().to_path_buf();
-        // Submodules from a local path need the file protocol allowed, and a
-        // submodule clone reads no repository config, only the environment.
-        // SAFETY: every test that sets it sets the same values.
-        unsafe {
-            std::env::set_var("GIT_CONFIG_COUNT", "1");
-            std::env::set_var("GIT_CONFIG_KEY_0", "protocol.file.allow");
-            std::env::set_var("GIT_CONFIG_VALUE_0", "always");
-        }
-        let url = sub.to_string_lossy().replace('\\', "/");
-        run_git(&repo, &["submodule", "add", "-q", &url, "sub"]).unwrap();
-        run_git(
-            &repo,
-            &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "add sub"],
-        )
-        .unwrap();
-
-        let data_root = crate::fleet::test_util::scratch_dir("tod-wt-data-");
-        let handle = git_worktree(&data_root, &repo, "with-sub").unwrap();
-        let subs = submodule_dirs(&handle.path).unwrap();
-        assert_eq!(subs.len(), 1, "submodule not initialized in {}", handle.path);
-        assert!(run_git(&subs[0], &["rev-parse", "HEAD"]).is_ok());
-
-        let _ = fs::remove_dir_all(&host);
-        let _ = fs::remove_dir_all(&sub);
         let _ = fs::remove_dir_all(&data_root);
     }
 

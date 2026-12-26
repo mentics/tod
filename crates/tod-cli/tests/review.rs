@@ -118,13 +118,34 @@ fn a_cause_found_again_is_filed_in_its_first_wording_and_the_reply_says_so() {
 }
 
 #[test]
-fn done_is_refused_until_the_coverage_is_complete() {
+fn done_is_refused_until_the_coverage_is_complete_and_well_formed() {
     let (root, node, review) = setup();
     let run = |args: &[&str]| cli(&root, node, Some(review), args);
 
+    // Step "malformed": each bad entry is refused. None counts: `done` below
+    // still finds all eleven lenses and the pass missing.
+    let err = run(&["review", "coverage", "--lens", "style", "--checked", "x", "--result", "none"]).unwrap_err();
+    assert!(err.contains("unknown lens `style`"), "malformed: {err}");
+    let err = run(&["review", "coverage", "--checked", "x", "--result", "none"]).unwrap_err();
+    assert!(err.contains("--lens <LENS> or --pass saturation is required"), "malformed: {err}");
+    let err = run(&["review", "coverage", "--lens", "reach", "--result", "n/a"]).unwrap_err();
+    assert!(err.contains("needs --reason"), "malformed: {err}");
+    let err = run(&["review", "coverage", "--lens", "reach", "--checked", "x", "--result", "none", "--reason", "y"])
+        .unwrap_err();
+    assert!(err.contains("--reason goes with --result n/a only"), "malformed: {err}");
+    let err = run(&["review", "coverage", "--lens", "reach", "--checked", "x"]).unwrap_err();
+    assert!(err.contains("--result is required"), "malformed: {err}");
+    let err = run(&["review", "coverage", "--pass", "saturation", "--result", "n/a", "--reason", "y"]).unwrap_err();
+    assert!(err.contains("always applies"), "malformed: {err}");
+
+    // Step "outside": outside a review conversation there is no review to cover.
+    let err = cli(&root, node, None, &["review", "done"]).unwrap_err();
+    assert!(err.contains("only works inside a review conversation"), "outside: {err}");
+
+    // Step "done": refused until the coverage is complete.
     let err = run(&["review", "done"]).unwrap_err();
-    assert!(err.contains("an entry for 11 of the 11 lenses"), "{err}");
-    assert!(err.contains("a saturation pass"), "{err}");
+    assert!(err.contains("an entry for 11 of the 11 lenses"), "done: {err}");
+    assert!(err.contains("a saturation pass"), "done: {err}");
 
     let finding = short(&run(&["review", "add", "--importance", "major", "--impact", "medium", "--complexity", "simple", "--summary", "No ORDER BY"]).unwrap());
     let ack = run(&[
@@ -133,40 +154,18 @@ fn done_is_refused_until_the_coverage_is_complete() {
         &format!("finding:{finding}"), "--read", "REVIEW.md",
     ])
     .unwrap();
-    assert_eq!(ack, "ok coverage lens data-assumptions");
+    assert_eq!(ack, "ok coverage lens data-assumptions", "done");
     run(&["review", "coverage", "--lens", "external-systems", "--result", "n/a", "--reason", "No API is called"])
         .unwrap();
     for lens in LENSES.iter().filter(|l| !matches!(l.slug, "data-assumptions" | "external-systems" | "reach")) {
         run(&["review", "coverage", "--lens", lens.slug, "--checked", "read every path", "--result", "none"]).unwrap();
     }
     let err = run(&["review", "done"]).unwrap_err();
-    assert!(err.contains("an entry for 1 of the 11 lenses: reach."), "{err}");
+    assert!(err.contains("an entry for 1 of the 11 lenses: reach."), "done: {err}");
 
     run(&["review", "coverage", "--lens", "reach", "--checked", "every caller", "--result", "none"]).unwrap();
     run(&["review", "coverage", "--pass", "saturation", "--checked", "where findings cluster", "--result", "none"])
         .unwrap();
-    assert_eq!(run(&["review", "done"]).unwrap(), "ok review done");
+    assert_eq!(run(&["review", "done"]).unwrap(), "ok review done", "done");
 }
 
-#[test]
-fn a_malformed_coverage_entry_is_refused() {
-    let (root, node, review) = setup();
-    let run = |args: &[&str]| cli(&root, node, Some(review), args);
-    let err = run(&["review", "coverage", "--lens", "style", "--checked", "x", "--result", "none"]).unwrap_err();
-    assert!(err.contains("unknown lens `style`"), "{err}");
-    let err = run(&["review", "coverage", "--checked", "x", "--result", "none"]).unwrap_err();
-    assert!(err.contains("--lens <LENS> or --pass saturation is required"), "{err}");
-    let err = run(&["review", "coverage", "--lens", "reach", "--result", "n/a"]).unwrap_err();
-    assert!(err.contains("needs --reason"), "{err}");
-    let err = run(&["review", "coverage", "--lens", "reach", "--checked", "x", "--result", "none", "--reason", "y"])
-        .unwrap_err();
-    assert!(err.contains("--reason goes with --result n/a only"), "{err}");
-    let err = run(&["review", "coverage", "--lens", "reach", "--checked", "x"]).unwrap_err();
-    assert!(err.contains("--result is required"), "{err}");
-    let err = run(&["review", "coverage", "--pass", "saturation", "--result", "n/a", "--reason", "y"]).unwrap_err();
-    assert!(err.contains("always applies"), "{err}");
-
-    // Outside a review conversation there is no review to cover.
-    let err = cli(&root, node, None, &["review", "done"]).unwrap_err();
-    assert!(err.contains("only works inside a review conversation"), "{err}");
-}

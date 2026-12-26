@@ -59,7 +59,8 @@ fn a_judgment_request_waits_in_triage_not_with_the_user() {
 }
 
 /// Triage that settles the request answers it, with the session linked, and
-/// the user is never asked; the session's one reflection is recorded.
+/// the user is never asked; the session's one reflection is recorded, and the
+/// asking agent is told triage decided it.
 #[test]
 fn triage_answers_what_the_obligations_settle_and_reflects_once() {
     let fx = setup();
@@ -79,6 +80,9 @@ fn triage_answers_what_the_obligations_settle_and_reflects_once() {
     let learned = lessons(&fx, id);
     assert_eq!(learned.len(), 1);
     assert_eq!(learned[0].category, tod_store::lessons::CATEGORY_ASKER_COULD_DECIDE);
+    // What the agent that asked is told says who decided.
+    let told = fx.fleet.read(|conn| crate::node_context::render_recent_answers(conn, fx.node, "")).unwrap();
+    assert!(told.contains("Decided by triage"), "{told}");
     // The run's next round does not ask for it again.
     let mut again = FakeAgent::new(&fx.fleet);
     autopilot(&fx, Budget::default()).run(&fx.fleet, &mut again).unwrap();
@@ -87,9 +91,10 @@ fn triage_answers_what_the_obligations_settle_and_reflects_once() {
 }
 
 /// A request only the user can decide is escalated with a brief, stays linked
-/// to its session, stops the run for the user, and is read once.
+/// to its session, stops the run for the user, and is read once. When the user
+/// answers it, its session reflects once.
 #[test]
-fn triage_escalates_what_only_the_user_can_decide_and_the_run_stops_for_them() {
+fn an_escalated_request_stops_the_run_for_the_user_and_is_reflected_on_once_answered() {
     let fx = setup();
     let id = ask(&fx, "implementation", "risk", "Ship without the migration?");
     let mut agent = FakeAgent::new(&fx.fleet);
@@ -108,40 +113,20 @@ fn triage_escalates_what_only_the_user_can_decide_and_the_run_stops_for_them() {
     let outcome = autopilot(&fx, Budget::default()).run(&fx.fleet, &mut again).unwrap();
     assert_eq!(outcome, Outcome::NeedsHuman { reason: NeedsHuman::Decision { pending: 1 } });
     assert_eq!(triage_turns(&again), 0);
-}
 
-/// When the user answers an escalated request, its session reflects once,
-/// with the user's decision, and `necessary` is the mock's reading.
-#[test]
-fn an_escalated_request_the_user_answers_gets_one_reflection() {
-    let fx = setup();
-    let id = ask(&fx, "implementation", "conflict", "Which wins?");
-    let mut agent = FakeAgent::new(&fx.fleet);
-    autopilot(&fx, Budget::default()).run(&fx.fleet, &mut agent).unwrap();
-    assert!(lessons(&fx, id).is_empty());
+    // The user answers: the session reflects once, with the user's decision,
+    // and `necessary` is the mock's reading.
+    assert!(lessons(&fx, id).is_empty(), "no reflection before the user answers");
     fx.fleet
         .interview(ACTOR_USER, InterviewCommand::AnswerDecision { decision_id: id, option: Some(1), text: None })
         .unwrap();
     let mut after = FakeAgent::new(&fx.fleet);
     autopilot(&fx, Budget::default()).run(&fx.fleet, &mut after).unwrap();
     let learned = lessons(&fx, id);
-    assert_eq!(learned.len(), 1);
-    assert_eq!(learned[0].category, tod_store::lessons::CATEGORY_NECESSARY);
-    assert_eq!(triage_turns(&after), 1);
+    assert_eq!(learned.len(), 1, "after the answer");
+    assert_eq!(learned[0].category, tod_store::lessons::CATEGORY_NECESSARY, "after the answer");
+    assert_eq!(triage_turns(&after), 1, "after the answer");
 }
-
-/// What the agent is told when its request was answered by triage says so.
-#[test]
-fn the_asking_agent_is_told_triage_decided_it() {
-    let fx = setup();
-    let id = ask(&fx, "implementation", "intent", "Keep the old name?\n\ntriage-answer 1");
-    let mut agent = FakeAgent::new(&fx.fleet);
-    autopilot(&fx, Budget::default()).run(&fx.fleet, &mut agent).unwrap();
-    assert_eq!(get(&fx, id).status, DECISION_ANSWERED);
-    let told = fx.fleet.read(|conn| crate::node_context::render_recent_answers(conn, fx.node, "")).unwrap();
-    assert!(told.contains("Decided by triage"), "{told}");
-}
-
 /// Like `ask`, naming the cause the request shares with others.
 fn ask_cause(fx: &Fixture, question: &str, cause: &str) -> Uuid {
     // Requests can share a creation timestamp, so the new one is the id that

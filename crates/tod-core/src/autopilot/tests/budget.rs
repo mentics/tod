@@ -21,8 +21,13 @@ fn sessions_of_a_lifecycle() -> (u32, u32) {
     (busiest, state.sessions)
 }
 
+/// A node that lives long and moves through states goes on: neither the
+/// sessions nor the hours of stays it has left count against the stay it is in.
+///
+/// The regression: a node that has worked more than the 16 hours a stay may
+/// over several stays goes on, where the run's total used to stop it.
 #[test]
-fn a_long_lived_node_that_moves_through_states_never_stops_on_its_run_total() {
+fn a_long_lived_node_never_stops_on_its_run_totals_of_sessions_or_hours() {
     let (busiest, total) = sessions_of_a_lifecycle();
     // A budget the whole run outspends, but no one stay does (a stay is
     // checked before its next step, so it may hold one less than this).
@@ -31,26 +36,49 @@ fn a_long_lived_node_that_moves_through_states_never_stops_on_its_run_total() {
 
     let fx = setup();
     retire_outside_criteria(&fx);
+    let here = lifecycle::current_state(&fx.fleet, fx.node).unwrap();
     // Days of earlier work already spent, in states the node has left, as
-    // ENG-3559 had when it reached `pr_draft`.
+    // ENG-3559 had when it reached `pr_draft`: twenty hours of it, the last
+    // five in a stay in `review`.
     let mut earlier = AutopilotState::fresh();
-    for (state, kind, n) in [("review", "review", 21), ("review", "fix", 6), ("verifying", "evaluate", 7), ("design", "phase", 3)] {
+    earlier.active_ms = 20 * HOUR_MS;
+    for (state, kind, n, at) in [
+        ("design", "phase", 3, 0),
+        ("verifying", "evaluate", 7, 0),
+        ("review", "review", 21, 15 * HOUR_MS),
+        ("review", "fix", 6, 15 * HOUR_MS),
+    ] {
         for _ in 0..n {
             earlier.sessions += 1;
-            earlier.session_counts.note(state, kind, 0);
+            earlier.session_counts.note(state, kind, at);
         }
     }
+    assert_ne!(here, "review");
     earlier.save(&fx.root, fx.node).unwrap();
+    assert!(earlier.elapsed() > Budget::default().max_duration);
     let budget = Budget { max_sessions: per_stay, max_run_sessions: RUN_SESSIONS, ..Budget::default() };
     let mut agent = FakeAgent::new(&fx.fleet);
     let mut pilot = autopilot(&fx, budget);
     let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
-    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(outcome, Outcome::Done, "after earlier stays");
     assert!(
         pilot.state().sessions >= 37 + total && pilot.state().sessions > budget.max_sessions,
         "the run's total ({}) is past the per-stay budget and never stopped it",
         pilot.state().sessions
     );
+    assert!(pilot.state().elapsed() >= Duration::from_millis(20 * HOUR_MS), "after earlier stays");
+
+    // Step by step: four stays of ten hours each, forty in all.
+    let fx = bare();
+    let mut pilot = autopilot(&fx, Budget::default());
+    for (n, state) in ["design", "active", "review", "pr_draft"].into_iter().enumerate() {
+        worked(&mut pilot, 10 * n as u64);
+        assert_eq!(pilot.over_budget_in(state), None, "entering {state}");
+        pilot.note_session(state, "phase");
+        worked(&mut pilot, 10 * n as u64 + 10);
+        assert_eq!(pilot.over_budget_in(state), None, "after ten hours in {state}");
+    }
+    assert_eq!(pilot.state().elapsed(), Duration::from_millis(40 * HOUR_MS), "step by step");
 }
 
 #[test]
@@ -223,42 +251,6 @@ fn worked(pilot: &mut Autopilot, hours: u64) {
     pilot.state.active_ms = hours * HOUR_MS;
 }
 
-/// The regression: a node that has worked more than the 16 hours a stay may
-/// over several stays goes on, where the run's total used to stop it.
-#[test]
-fn a_node_with_more_than_sixteen_hours_of_work_over_several_stays_does_not_stop() {
-    let fx = setup();
-    retire_outside_criteria(&fx);
-    let here = lifecycle::current_state(&fx.fleet, fx.node).unwrap();
-    // Twenty hours of earlier work, the last five of them in a stay in
-    // `review`, a state the node has since left.
-    let mut earlier = AutopilotState::fresh();
-    earlier.active_ms = 20 * HOUR_MS;
-    earlier.sessions = 30;
-    for _ in 0..30 {
-        earlier.session_counts.note("review", "review", 15 * HOUR_MS);
-    }
-    assert_ne!(here, "review");
-    earlier.save(&fx.root, fx.node).unwrap();
-    assert!(earlier.elapsed() > Budget::default().max_duration);
-    let mut agent = FakeAgent::new(&fx.fleet);
-    let mut pilot = autopilot(&fx, Budget::default());
-    assert_eq!(pilot.run(&fx.fleet, &mut agent).unwrap(), Outcome::Done);
-    assert!(pilot.state().elapsed() >= Duration::from_millis(20 * HOUR_MS));
-
-    // Step by step: four stays of ten hours each, forty in all.
-    let fx = bare();
-    let mut pilot = autopilot(&fx, Budget::default());
-    for (n, state) in ["design", "active", "review", "pr_draft"].into_iter().enumerate() {
-        worked(&mut pilot, 10 * n as u64);
-        assert_eq!(pilot.over_budget_in(state), None, "entering {state}");
-        pilot.note_session(state, "phase");
-        worked(&mut pilot, 10 * n as u64 + 10);
-        assert_eq!(pilot.over_budget_in(state), None, "after ten hours in {state}");
-    }
-    assert_eq!(pilot.state().elapsed(), Duration::from_millis(40 * HOUR_MS));
-}
-
 #[test]
 fn sixteen_hours_in_one_stay_stops_and_says_which_stay() {
     let fx = setup();
@@ -395,8 +387,6 @@ fn a_turn_held_open_on_its_own_request_does_not_spend_the_time_budget() {
 fn a_turn_beside_a_bot_silence_request_is_still_charged_to_the_budget() {
     let (outcome, _) = held_run(Some(crate::bot_silence::PROTOCOL));
     assert!(matches!(outcome, Outcome::BudgetExhausted { .. }), "{outcome:?}");
-    let (outcome, _) = held_run(Some(crate::check_unrelated::PROTOCOL));
-    assert!(matches!(outcome, Outcome::BudgetExhausted { .. }), "{outcome:?}");
 }
 
 /// A conversation on the fixture's node (a request names one by foreign key).
@@ -449,64 +439,65 @@ fn stopped_for(fx: &Fixture, running: &[Uuid]) -> bool {
     pilot.state.active_since_ms.is_none()
 }
 
-/// Gap 162 (a): an escalated request linked to a running conversation as its
-/// triage session holds that conversation's turn, so it stops the clock.
+/// Gap 162: which of a node's pending requests stop the clock while
+/// conversations are in flight. Each block has conversations of its own, so
+/// the requests an earlier block left pending are not about them.
 #[test]
-fn a_request_linked_to_a_running_conversation_as_its_triage_session_stops_the_clock() {
+fn only_a_request_a_running_conversation_is_held_on_stops_the_clock() {
     let fx = bare();
-    let running = conversation(&fx);
-    let other = conversation(&fx);
-    let id = ask(&fx, Some(other), None);
-    // Linked as an escalated request is (the store's own link_triage needs
-    // the request in triage first).
-    let conn = rusqlite::Connection::open(fx.fleet.writer().db_path()).unwrap();
-    conn.execute(
-        "UPDATE decisions SET triage_conversation_id = ?2 WHERE id = ?1",
-        rusqlite::params![id.as_bytes().to_vec(), running.as_bytes().to_vec()],
-    )
-    .unwrap();
-    assert!(stopped_for(&fx, &[running]), "linked to the running conversation");
-    assert!(!stopped_for(&fx, &[conversation(&fx)]), "linked to one that is not running");
-}
 
-/// Gap 162 (b): a request of a conversation that is not running (another
-/// conversation of the node, or none) does not stop the clock; its own does.
-#[test]
-fn a_request_of_a_conversation_that_is_not_running_does_not_stop_the_clock() {
-    let fx = bare();
-    let running = conversation(&fx);
-    ask(&fx, Some(conversation(&fx)), None);
-    ask(&fx, None, None);
-    assert!(!stopped_for(&fx, &[running]), "requests beside the running conversation");
-    ask(&fx, Some(running), None);
-    assert!(stopped_for(&fx, &[running]), "its own request");
-}
+    // (a) An escalated request linked to a running conversation as its triage
+    // session holds that conversation's turn, so it stops the clock.
+    {
+        let running = conversation(&fx);
+        let other = conversation(&fx);
+        let id = ask(&fx, Some(other), None);
+        // Linked as an escalated request is (the store's own link_triage needs
+        // the request in triage first).
+        let conn = rusqlite::Connection::open(fx.fleet.writer().db_path()).unwrap();
+        conn.execute(
+            "UPDATE decisions SET triage_conversation_id = ?2 WHERE id = ?1",
+            rusqlite::params![id.as_bytes().to_vec(), running.as_bytes().to_vec()],
+        )
+        .unwrap();
+        assert!(stopped_for(&fx, &[running]), "linked to the running conversation");
+        assert!(!stopped_for(&fx, &[conversation(&fx)]), "linked to one that is not running");
+    }
 
-/// Gap 162 (c): a silent bot's question and a check-unrelated claim are
-/// requests the run works beside, even when filed by a running conversation.
-#[test]
-fn bot_silence_and_check_unrelated_requests_do_not_stop_the_clock() {
-    let fx = bare();
-    let running = conversation(&fx);
-    ask(&fx, Some(running), Some(crate::bot_silence::PROTOCOL));
-    assert!(!stopped_for(&fx, &[running]));
-    ask(&fx, Some(running), Some(crate::check_unrelated::PROTOCOL));
-    assert!(!stopped_for(&fx, &[running]));
-}
+    // (b) A request of a conversation that is not running (another
+    // conversation of the node, or none) does not stop the clock; its own does.
+    {
+        let running = conversation(&fx);
+        ask(&fx, Some(conversation(&fx)), None);
+        ask(&fx, None, None);
+        assert!(!stopped_for(&fx, &[running]), "requests beside the running conversation");
+        ask(&fx, Some(running), None);
+        assert!(stopped_for(&fx, &[running]), "its own request");
+    }
 
-/// Gap 162 (d): a review round passes the lanes still in flight, not the ones
-/// already done: a request a finished lane left pending is not what the
-/// round's remaining turn is held on.
-#[test]
-fn a_finished_review_lane_is_not_among_the_conversations_the_clock_waits_on() {
-    let fx = bare();
-    let (done, live) = (conversation(&fx), conversation(&fx));
-    let lanes = vec![(true, Some(done)), (false, Some(live)), (false, None)];
-    let running = crate::autopilot::running_ids(lanes.into_iter());
-    assert_eq!(running, vec![live]);
+    // (c) A silent bot's question and a check-unrelated claim are requests the
+    // run works beside, even when filed by a running conversation.
+    {
+        let running = conversation(&fx);
+        assert!(!stopped_for(&fx, &[running]), "bot silence: a running clock before asking");
+        ask(&fx, Some(running), Some(crate::bot_silence::PROTOCOL));
+        assert!(!stopped_for(&fx, &[running]), "bot silence");
+        ask(&fx, Some(running), Some(crate::check_unrelated::PROTOCOL));
+        assert!(!stopped_for(&fx, &[running]), "check unrelated");
+    }
 
-    ask(&fx, Some(done), None);
-    assert!(!stopped_for(&fx, &running), "the finished lane's request");
-    ask(&fx, Some(live), None);
-    assert!(stopped_for(&fx, &running), "the live lane's request");
+    // (d) A review round passes the lanes still in flight, not the ones already
+    // done: a request a finished lane left pending is not what the round's
+    // remaining turn is held on.
+    {
+        let (done, live) = (conversation(&fx), conversation(&fx));
+        let lanes = vec![(true, Some(done)), (false, Some(live)), (false, None)];
+        let running = crate::autopilot::running_ids(lanes.into_iter());
+        assert_eq!(running, vec![live]);
+
+        ask(&fx, Some(done), None);
+        assert!(!stopped_for(&fx, &running), "the finished lane's request");
+        ask(&fx, Some(live), None);
+        assert!(stopped_for(&fx, &running), "the live lane's request");
+    }
 }

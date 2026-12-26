@@ -914,14 +914,58 @@ mod tests {
         run(dir, &["commit", "-qm", file]);
     }
 
+    /// Every way the checkout cannot be read is an error, never a finding. One
+    /// fixture: the steps that change it put it back, the last one deletes refs.
     #[test]
-    fn a_failed_submodule_listing_is_an_error_not_no_submodules() {
-        let (_dir, work) = fixture();
+    fn a_checkout_that_cannot_be_read_is_an_error_never_a_finding() {
+        let (dir, work) = fixture();
+        let ok = |step: &str| {
+            let repos = inspect(&Workdir::host(&work), Some("task/x"), &no_starts()).unwrap();
+            assert_eq!(repos.len(), 2, "{step}: {repos:?}");
+        };
+        let fails = |at: &Path, branch: Option<&str>| {
+            format!("{:#}", inspect(&Workdir::host(at), branch, &no_starts()).unwrap_err())
+        };
+        ok("fresh fixture");
+
+        // A subdirectory of another repository.
+        std::fs::create_dir(work.join("sub_dir")).unwrap();
+        let err = fails(&work.join("sub_dir"), None);
+        assert!(err.contains("not a checkout of its own"), "subdirectory: {err}");
+
+        // A bare repository, and a git directory.
+        let err = fails(&dir.path().join("kb.git"), None);
+        assert!(err.contains("bare repository"), "bare repository: {err}");
+        let err = fails(&work.join(".git"), None);
+        assert!(err.contains("git directory") || err.contains("not a checkout"), "git directory: {err}");
+
+        // A submodule listing that fails. Git refuses a work tree whose
+        // .gitmodules is unreadable, at whichever call comes first; it is never
+        // read as "no submodules".
+        let gitmodules = std::fs::read_to_string(work.join(".gitmodules")).unwrap();
         std::fs::write(work.join(".gitmodules"), "[submodule \"kb\"\n").unwrap();
-        let err = format!("{:#}", inspect(&Workdir::host(&work), None, &no_starts()).unwrap_err());
-        // Git refuses a work tree whose .gitmodules is unreadable, at whichever
-        // call comes first; it is never read as "no submodules".
-        assert!(err.contains("git "), "{err}");
+        let err = fails(&work, None);
+        assert!(err.contains("git "), "failed submodule listing: {err}");
+        std::fs::write(work.join(".gitmodules"), gitmodules).unwrap();
+        ok("after restoring .gitmodules");
+
+        // A refresh of origin that fails names the repository.
+        let url = run(&work, &["remote", "get-url", "origin"]);
+        run(&work, &["remote", "set-url", "origin", "/nonexistent/nowhere.git"]);
+        let err = fails(&work, Some("task/x"));
+        assert!(err.contains("refresh the remote refs"), "failed refresh of origin: {err}");
+        run(&work, &["remote", "set-url", "origin", &url]);
+        ok("after restoring origin");
+
+        // An origin without a default branch ref. A fetch that finds nothing
+        // (origin has no branches at all) restores no ref.
+        run(&work, &["update-ref", "-d", "refs/remotes/origin/main"]);
+        run(&work, &["update-ref", "-d", "refs/remotes/origin/HEAD"]);
+        let empty = work.parent().unwrap().join("empty.git");
+        run(work.parent().unwrap(), &["init", "-q", "--bare", empty.to_str().unwrap()]);
+        run(&work, &["remote", "set-url", "origin", empty.to_str().unwrap()]);
+        let err = fails(&work, None);
+        assert!(err.contains("fetch origin"), "no default branch ref: {err}");
     }
 
     #[test]
@@ -940,34 +984,62 @@ mod tests {
         assert!(!is_lost(&repos));
     }
 
+    /// Probes 1 and 2, and a branch left behind main: one branch merged by
+    /// fast-forward, then deleted everywhere, then left on origin behind a main
+    /// that moved on. A squash merge follows on a fixture of its own.
     #[test]
-    fn a_branch_merged_into_main_and_left_behind_it_is_not_lost() {
+    fn a_merged_branch_is_never_called_lost_whatever_is_left_of_it() {
         let (_dir, work) = fixture();
         let starts = born(&work);
         commit_in(&work, "w");
         run(&work, &["push", "-q", "origin", "HEAD:refs/heads/task/x"]);
         run(&work, &["checkout", "-q", "main"]);
         run(&work, &["merge", "-q", "--ff-only", "task/x"]);
+        run(&work, &["push", "-q", "origin", "main"]);
+        let look = |starts: &BranchStarts| inspect(&Workdir::host(&work), Some("task/x"), starts).unwrap();
+
+        // Probe 2: merged by fast-forward, the branch still here, main not
+        // moved since: the tip is the base's tip. With the record it moved past
+        // its birth, so merged; without, it cannot be told from a stub.
+        let repos = look(&starts);
+        assert_eq!(repos[0].1, RepoState::BranchBehindBase, "tip at base tip: {repos:?}");
+        assert!(!is_lost(&repos), "tip at base tip: {repos:?}");
+        let repos = look(&no_starts());
+        assert!(matches!(repos[0].1, RepoState::Unknown(_)), "tip at base tip, no record: {repos:?}");
+        assert!(!is_lost(&repos), "tip at base tip, no record: {repos:?}");
+
+        // Probe 1: the branch deleted locally and on origin, HEAD on main: no
+        // branch to look at, so nothing is proven. Squash and rebase merges
+        // leave the same.
+        run(&work, &["branch", "-q", "-D", "task/x"]);
+        run(&work, &["push", "-q", "origin", ":refs/heads/task/x"]);
+        run(&work, &["fetch", "-q", "--prune", "origin"]);
+        for starts in [&starts, &no_starts()] {
+            let repos = look(starts);
+            assert!(matches!(repos[0].1, RepoState::Unknown(_)), "deleted everywhere: {repos:?}");
+            assert!(!is_lost(&repos), "deleted everywhere: {repos:?}");
+            assert!(matches!(conclude(&repos, 2), Finding::Unproven(_)), "deleted everywhere: {repos:?}");
+        }
+
+        // Merged into main and left behind it: only origin still has the branch.
+        run(&work, &["push", "-q", "origin", "HEAD:refs/heads/task/x"]);
         commit_in(&work, "later");
         run(&work, &["push", "-q", "origin", "main"]);
-        run(&work, &["branch", "-q", "-D", "task/x"]);
         run(&work, &["fetch", "-q", "origin"]);
-        let repos = inspect(&Workdir::host(&work), Some("task/x"), &starts).unwrap();
-        assert_eq!(repos[0].1, RepoState::BranchBehindBase, "{repos:?}");
-        assert!(!is_lost(&repos));
-    }
+        let repos = look(&starts);
+        assert_eq!(repos[0].1, RepoState::BranchBehindBase, "left behind main: {repos:?}");
+        assert!(!is_lost(&repos), "left behind main: {repos:?}");
 
-    #[test]
-    fn an_origin_without_a_default_branch_ref_is_an_error() {
+        // A squash merge: main has a commit that is not the branch's.
         let (_dir, work) = fixture();
-        run(&work, &["update-ref", "-d", "refs/remotes/origin/main"]);
-        run(&work, &["update-ref", "-d", "refs/remotes/origin/HEAD"]);
-        // A fetch that finds nothing (origin has no branches at all) restores no ref.
-        let empty = work.parent().unwrap().join("empty.git");
-        run(work.parent().unwrap(), &["init", "-q", "--bare", empty.to_str().unwrap()]);
-        run(&work, &["remote", "set-url", "origin", empty.to_str().unwrap()]);
-        let err = format!("{:#}", inspect(&Workdir::host(&work), None, &no_starts()).unwrap_err());
-        assert!(err.contains("fetch origin"), "{err}");
+        let starts = born(&work);
+        run(&work, &["checkout", "-q", "main"]);
+        commit_in(&work, "squashed");
+        run(&work, &["push", "-q", "origin", "main"]);
+        run(&work, &["branch", "-q", "-D", "task/x"]);
+        run(&work, &["fetch", "-q", "--prune", "origin"]);
+        let repos = inspect(&Workdir::host(&work), Some("task/x"), &starts).unwrap();
+        assert!(!is_lost(&repos), "squash merged: {repos:?}");
     }
 
     #[test]
@@ -992,31 +1064,6 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_refresh_of_origin_is_an_error_naming_the_repository() {
-        let (_dir, work) = fixture();
-        run(&work, &["remote", "set-url", "origin", "/nonexistent/nowhere.git"]);
-        let err = format!("{:#}", inspect(&Workdir::host(&work), Some("task/x"), &no_starts()).unwrap_err());
-        assert!(err.contains("refresh the remote refs"), "{err}");
-    }
-
-    #[test]
-    fn a_subdirectory_of_another_repository_is_an_error() {
-        let (_dir, work) = fixture();
-        std::fs::create_dir(work.join("sub_dir")).unwrap();
-        let err = format!("{:#}", inspect(&Workdir::host(work.join("sub_dir")), None, &no_starts()).unwrap_err());
-        assert!(err.contains("not a checkout of its own"), "{err}");
-    }
-
-    #[test]
-    fn a_bare_repository_or_git_directory_is_an_error() {
-        let (dir, work) = fixture();
-        let err = format!("{:#}", inspect(&Workdir::host(dir.path().join("kb.git")), None, &no_starts()).unwrap_err());
-        assert!(err.contains("bare repository"), "{err}");
-        let err = format!("{:#}", inspect(&Workdir::host(work.join(".git")), None, &no_starts()).unwrap_err());
-        assert!(err.contains("git directory") || err.contains("not a checkout"), "{err}");
-    }
-
-    #[test]
     fn with_no_branch_known_nothing_is_proven_unless_work_shows() {
         let (_dir, work) = fixture();
         // Work on a local branch the checkout is not on, and no branch named.
@@ -1035,7 +1082,7 @@ mod tests {
     /// work, and the submodules counted as commits beyond their *pinned* commit,
     /// so a node whose code was gone was never reopened.
     #[test]
-    fn submodules_ahead_of_the_pinned_commit_on_the_default_branch_are_not_work() {
+    fn a_submodule_ahead_of_the_pinned_commit_is_not_work_until_it_has_a_commit_of_its_own() {
         let (dir, work) = fixture();
         let root = dir.path();
         // The submodule's default branch moves on after the workspace pinned it.
@@ -1050,23 +1097,15 @@ mod tests {
         let starts = born(&work);
         assert!(starts.born.contains_key("kb"), "{starts:?}");
         let repos = inspect(&Workdir::host(&work), Some("task/x"), &starts).unwrap();
-        assert!(repos.iter().all(|(_, s)| *s == RepoState::Untouched), "{repos:?}");
-        assert!(is_lost(&repos));
-    }
+        assert!(repos.iter().all(|(_, s)| *s == RepoState::Untouched), "moved-on default branch: {repos:?}");
+        assert!(is_lost(&repos), "moved-on default branch: {repos:?}");
 
-    #[test]
-    fn a_submodule_commit_of_the_nodes_own_is_still_work_beside_a_moved_on_default_branch() {
-        let (dir, work) = fixture();
-        let subseed = dir.path().join("subseed");
-        commit_in(&subseed, "later");
-        run(&subseed, &["push", "-q", "origin", "HEAD:main"]);
-        let kb = work.join("kb");
-        run(&kb, &["fetch", "-q", "origin"]);
-        run(&kb, &["checkout", "-q", "-B", "task/x", "origin/main"]);
+        // A commit of the node's own beside the moved-on default branch is
+        // still work (with no record of the births).
         commit_in(&kb, "mine");
         let repos = inspect(&Workdir::host(&work), Some("task/x"), &no_starts()).unwrap();
-        assert_eq!(repos[1].1, RepoState::OwnCommits, "{repos:?}");
-        assert!(!is_lost(&repos));
+        assert_eq!(repos[1].1, RepoState::OwnCommits, "own submodule commit: {repos:?}");
+        assert!(!is_lost(&repos), "own submodule commit: {repos:?}");
     }
 
     /// Seen live: a shallow submodule clone whose HEAD is the parent of the
@@ -1099,34 +1138,39 @@ mod tests {
         assert_eq!(repos[0].1, RepoState::OwnCommits, "{repos:?}");
     }
 
-    #[test]
-    fn a_merged_branch_deleted_on_origin_is_not_lost_while_it_is_still_here() {
-        let (_dir, work) = fixture();
-        let starts = born(&work);
-        commit_in(&work, "w");
-        run(&work, &["checkout", "-q", "main"]);
-        run(&work, &["merge", "-q", "--ff-only", "task/x"]);
-        commit_in(&work, "later");
-        run(&work, &["push", "-q", "origin", "main"]);
-        let repos = inspect(&Workdir::host(&work), Some("task/x"), &starts).unwrap();
-        assert_eq!(repos[0].1, RepoState::BranchBehindBase, "{repos:?}");
-    }
-
-    /// ENG-2287: tod makes the node's branch at the base tip when it makes the
-    /// checkout and records that commit; the default branch moves on, and the
-    /// branch is then behind it, still at its birth commit. It is no work, in
-    /// the checkout or in a submodule.
+    /// ENG-2287 and probe 4: tod makes the node's branch at the base tip when it
+    /// makes the checkout and records that commit; the default branch moves on,
+    /// and the branch is then behind it, still at its birth commit. It is no
+    /// work, in a replacement checkout (made after the node's first
+    /// implementation conversation, from a clone whose `origin` holds the stub
+    /// the first checkout pushed) and in the checkout or a submodule.
     #[test]
     fn a_branch_still_at_its_recorded_birth_commit_is_a_stub() {
-        let (_dir, work) = fixture();
+        let (dir, work) = fixture();
         let starts = born(&work);
         assert_eq!(starts.born.keys().map(String::as_str).collect::<Vec<_>>(), [".", "kb"]);
         run(&work, &["push", "-q", "origin", "HEAD:refs/heads/task/x"]);
-        run(&work.join("kb"), &["push", "-q", "origin", "HEAD:refs/heads/task/x"]);
-        // Others move both default branches on.
         run(&work, &["checkout", "-q", "main"]);
         commit_in(&work, "later");
         run(&work, &["push", "-q", "origin", "main"]);
+
+        // The replacement: a fresh clone, on the node's branch as origin has it.
+        let fresh = dir.path().join("fresh");
+        run(dir.path(), &["clone", "-q", "--recurse-submodules", dir.path().join("ws.git").to_str().unwrap(), fresh.to_str().unwrap()]);
+        run(&fresh, &["switch", "-q", "--no-track", "-c", "task/x", "origin/task/x"]);
+        // A checkout made over a branch that already exists on origin records nothing.
+        assert!(
+            tod_store::fleet::checkout_start::capture(&Workdir::host(&fresh), "task/x").unwrap().is_empty(),
+            "replacement checkout: records nothing"
+        );
+        let repos = inspect(&Workdir::host(&fresh), Some("task/x"), &starts).unwrap();
+        assert_eq!(repos[0].1, RepoState::Untouched, "replacement checkout: {repos:?}");
+        // Without the first record it is not proven.
+        let repos = inspect(&Workdir::host(&fresh), Some("task/x"), &no_starts()).unwrap();
+        assert!(matches!(repos[0].1, RepoState::Unknown(_)), "replacement checkout, no record: {repos:?}");
+
+        // The first checkout, with the submodule pushed and its main moved too.
+        run(&work.join("kb"), &["push", "-q", "origin", "HEAD:refs/heads/task/x"]);
         run(&work.join("kb"), &["checkout", "-q", "main"]);
         commit_in(&work.join("kb"), "kb-later");
         run(&work.join("kb"), &["push", "-q", "origin", "main"]);
@@ -1135,97 +1179,20 @@ mod tests {
         run(&work, &["fetch", "-q", "origin"]);
         run(&work.join("kb"), &["fetch", "-q", "origin"]);
         let repos = inspect(&Workdir::host(&work), Some("task/x"), &starts).unwrap();
-        assert!(repos.iter().all(|(_, s)| *s == RepoState::Untouched), "{repos:?}");
-        assert!(is_lost(&repos));
+        assert!(repos.iter().all(|(_, s)| *s == RepoState::Untouched), "first checkout: {repos:?}");
+        assert!(is_lost(&repos), "first checkout: {repos:?}");
         // With no record, the same checkout proves nothing: a branch behind
         // the default branch is not told from one merged into it.
         let repos = inspect(&Workdir::host(&work), Some("task/x"), &no_starts()).unwrap();
-        assert!(!is_lost(&repos), "{repos:?}");
-        assert!(matches!(conclude(&repos, 2), Finding::Unproven(_)), "{repos:?}");
-    }
-
-    /// Probe 4: a replacement sandbox's checkout is made after the node's first
-    /// implementation conversation, from a clone whose `origin` holds the stub
-    /// the first checkout pushed, with the default branch moved on. The record
-    /// made at the first checkout still says it is a stub.
-    #[test]
-    fn a_replacement_checkout_of_a_stub_branch_is_a_stub_by_the_first_record() {
-        let (dir, work) = fixture();
-        let starts = born(&work);
-        run(&work, &["push", "-q", "origin", "HEAD:refs/heads/task/x"]);
-        run(&work, &["checkout", "-q", "main"]);
-        commit_in(&work, "later");
-        run(&work, &["push", "-q", "origin", "main"]);
-        // The replacement: a fresh clone, on the node's branch as origin has it.
-        let fresh = dir.path().join("fresh");
-        run(dir.path(), &["clone", "-q", "--recurse-submodules", dir.path().join("ws.git").to_str().unwrap(), fresh.to_str().unwrap()]);
-        run(&fresh, &["switch", "-q", "--no-track", "-c", "task/x", "origin/task/x"]);
-        // A checkout made over a branch that already exists on origin records nothing.
-        assert!(tod_store::fleet::checkout_start::capture(&Workdir::host(&fresh), "task/x").unwrap().is_empty());
-        let repos = inspect(&Workdir::host(&fresh), Some("task/x"), &starts).unwrap();
-        assert_eq!(repos[0].1, RepoState::Untouched, "{repos:?}");
-        // Without the first record it is not proven.
-        let repos = inspect(&Workdir::host(&fresh), Some("task/x"), &no_starts()).unwrap();
-        assert!(matches!(repos[0].1, RepoState::Unknown(_)), "{repos:?}");
-    }
-
-    /// Probe 1: merged by fast-forward, the branch deleted locally and on
-    /// origin, HEAD on main: no branch to look at, so nothing is proven. Squash
-    /// and rebase merges leave the same.
-    #[test]
-    fn a_merged_branch_deleted_everywhere_is_unproven_not_lost() {
-        let (_dir, work) = fixture();
-        let starts = born(&work);
-        commit_in(&work, "w");
-        run(&work, &["push", "-q", "origin", "HEAD:refs/heads/task/x"]);
-        run(&work, &["checkout", "-q", "main"]);
-        run(&work, &["merge", "-q", "--ff-only", "task/x"]);
-        run(&work, &["push", "-q", "origin", "main"]);
-        run(&work, &["branch", "-q", "-D", "task/x"]);
-        run(&work, &["push", "-q", "origin", ":refs/heads/task/x"]);
-        run(&work, &["fetch", "-q", "--prune", "origin"]);
-        for starts in [&starts, &no_starts()] {
-            let repos = inspect(&Workdir::host(&work), Some("task/x"), starts).unwrap();
-            assert!(matches!(repos[0].1, RepoState::Unknown(_)), "{repos:?}");
-            assert!(!is_lost(&repos));
-            assert!(matches!(conclude(&repos, 2), Finding::Unproven(_)));
-        }
-        // A squash merge: main has a commit that is not the branch's.
-        let (_dir, work) = fixture();
-        let starts = born(&work);
-        run(&work, &["checkout", "-q", "main"]);
-        commit_in(&work, "squashed");
-        run(&work, &["push", "-q", "origin", "main"]);
-        run(&work, &["branch", "-q", "-D", "task/x"]);
-        run(&work, &["fetch", "-q", "--prune", "origin"]);
-        let repos = inspect(&Workdir::host(&work), Some("task/x"), &starts).unwrap();
-        assert!(!is_lost(&repos), "{repos:?}");
-    }
-
-    /// Probe 2: merged by fast-forward, the branch still here, main not moved
-    /// since: the tip is the base's tip. With the record it moved past its
-    /// birth, so merged; without, it cannot be told from a stub.
-    #[test]
-    fn a_fast_forward_merged_branch_at_the_base_tip_is_not_lost() {
-        let (_dir, work) = fixture();
-        let starts = born(&work);
-        commit_in(&work, "w");
-        run(&work, &["push", "-q", "origin", "HEAD:refs/heads/task/x"]);
-        run(&work, &["checkout", "-q", "main"]);
-        run(&work, &["merge", "-q", "--ff-only", "task/x"]);
-        run(&work, &["push", "-q", "origin", "main"]);
-        let repos = inspect(&Workdir::host(&work), Some("task/x"), &starts).unwrap();
-        assert_eq!(repos[0].1, RepoState::BranchBehindBase, "{repos:?}");
-        assert!(!is_lost(&repos));
-        let repos = inspect(&Workdir::host(&work), Some("task/x"), &no_starts()).unwrap();
-        assert!(matches!(repos[0].1, RepoState::Unknown(_)), "{repos:?}");
-        assert!(!is_lost(&repos));
+        assert!(!is_lost(&repos), "first checkout, no record: {repos:?}");
+        assert!(matches!(conclude(&repos, 2), Finding::Unproven(_)), "first checkout, no record: {repos:?}");
     }
 
     /// Probe 3: nothing depends on commit times, so a merged tip committed on a
-    /// clock behind (or ahead of) the app's is no more lost than any other.
+    /// clock behind (or ahead of) the app's is no more lost than any other. Then
+    /// the merged branch, never on origin and still here, behind a moved main.
     #[test]
-    fn a_merged_tip_committed_on_a_skewed_clock_is_not_lost() {
+    fn a_merged_local_branch_is_not_lost_whatever_its_commit_times() {
         let (_dir, work) = fixture();
         let starts = born(&work);
         for (when, file) in [("2000-01-01T00:00:00 +0000", "old"), ("2035-01-01T00:00:00 +0000", "future")] {
@@ -1245,7 +1212,13 @@ mod tests {
         run(&work, &["push", "-q", "origin", "main"]);
         run(&work, &["fetch", "-q", "origin"]);
         let repos = inspect(&Workdir::host(&work), Some("task/x"), &starts).unwrap();
-        assert!(!is_lost(&repos), "{repos:?}");
+        assert!(!is_lost(&repos), "merged tip with skewed commit times: {repos:?}");
+
+        // Main moves on; the branch is not on origin but still here.
+        commit_in(&work, "later");
+        run(&work, &["push", "-q", "origin", "main"]);
+        let repos = inspect(&Workdir::host(&work), Some("task/x"), &starts).unwrap();
+        assert_eq!(repos[0].1, RepoState::BranchBehindBase, "behind a moved main: {repos:?}");
     }
 
     #[test]

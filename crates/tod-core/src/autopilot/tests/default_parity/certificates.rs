@@ -55,7 +55,7 @@ fn set_design(task: &Fixture, body: &str) {
 }
 
 #[test]
-fn edited_design_invalidates_the_same_stay_certificate_on_both_paths() {
+fn design_certificates_follow_edits_a_move_back_and_a_reopening_on_both_paths() {
     let mut pair = Pair::with_tasks(automated_default(), "design", &[], configured_task);
     for task in [&pair.legacy, &pair.workflow] {
         set_design(task, "Use a table for the initial design.");
@@ -125,48 +125,83 @@ fn edited_design_invalidates_the_same_stay_certificate_on_both_paths() {
             tod_store::phase::CERTIFIER_INDEPENDENT
         );
     }
-}
 
-#[test]
-fn confirming_a_move_back_reenters_design_and_restores_unchanged_evidence() {
-    let mut pair = Pair::with_tasks(automated_default(), "design", &[], configured_task);
-    advance_until(&mut pair, "planning");
-    let stale = pair.graph_run();
-    assert_eq!(stale.node, "planning");
-    let completed = Runner::new(&pair.workflow.fleet).visits(stale.id).unwrap();
-    let turns = [pair.legacy_agent.turns, pair.workflow_agent.turns];
+    // Confirming a move back re-enters design and restores unchanged evidence.
+    {
+        let stale = pair.graph_run();
+        assert_eq!(stale.node, "planning");
+        let completed = Runner::new(&pair.workflow.fleet).visits(stale.id).unwrap();
+        let turns = [pair.legacy_agent.turns, pair.workflow_agent.turns];
+        for task in [&pair.legacy, &pair.workflow] {
+            lifecycle::set_lifecycle_by_user_because(
+                &task.fleet,
+                task.node,
+                "design",
+                Some("Reconsider the design."),
+            )
+            .unwrap();
+        }
+        let resumed = pair.graph_run();
+        assert_eq!(resumed.node, "design", "moved back");
+        assert!(resumed.visit > stale.visit && resumed.generation > stale.generation);
+        let runner = Runner::new(&pair.workflow.fleet);
+        let history = runner.visits(resumed.id).unwrap();
+        assert_eq!(history[0].output, completed[0].output);
+        assert!(runner.dispatch(&stale).is_err());
+        let traces = runner.traces(resumed.id).unwrap();
+        assert!(traces.iter().any(|entry| matches!(&entry.trace.decision,
+            crate::lifecycle::workflow::Decision::OperatorMove { to, reason }
+                if to == "design" && reason.as_deref() == Some("Reconsider the design.")
+        )));
+
+        advance_until(&mut pair, "planning");
+        assert_eq!([pair.legacy_agent.turns, pair.workflow_agent.turns], turns, "moved back: no agent turn");
+        for task in [&pair.legacy, &pair.workflow] {
+            let certificates = design_certificates(task);
+            assert_eq!(certificates.len(), 3, "moved back");
+            assert_eq!(certificates[1].digest, certificates[2].digest, "moved back");
+            assert!(certificates[2].body.starts_with("Restored:"), "moved back");
+        }
+    }
+
+    // Reopening a completed task retains the completed run and resumes work.
+    for task in [&pair.legacy, &pair.workflow] {
+        lifecycle::set_lifecycle_by_user_because(
+            &task.fleet,
+            task.node,
+            "done",
+            Some("Mark the task complete."),
+        )
+        .unwrap();
+    }
+    assert_eq!(pair.run_legacy(), Outcome::Done, "completed");
+    assert_eq!(pair.run_workflow(), Outcome::Done, "completed");
+    let completed = pair.graph_run();
+
     for task in [&pair.legacy, &pair.workflow] {
         lifecycle::set_lifecycle_by_user_because(
             &task.fleet,
             task.node,
             "design",
-            Some("Reconsider the design."),
+            Some("Reopen the design."),
         )
         .unwrap();
     }
-    let resumed = pair.graph_run();
-    assert_eq!(resumed.node, "design");
-    assert!(resumed.visit > stale.visit && resumed.generation > stale.generation);
     let runner = Runner::new(&pair.workflow.fleet);
-    let history = runner.visits(resumed.id).unwrap();
-    assert_eq!(history[0].output, completed[0].output);
-    assert!(runner.dispatch(&stale).is_err());
-    let traces = runner.traces(resumed.id).unwrap();
-    assert!(traces.iter().any(|entry| matches!(&entry.trace.decision,
-        crate::lifecycle::workflow::Decision::OperatorMove { to, reason }
-            if to == "design" && reason.as_deref() == Some("Reconsider the design.")
-    )));
-
-    advance_until(&mut pair, "planning");
-    assert_eq!([pair.legacy_agent.turns, pair.workflow_agent.turns], turns);
+    let reopened = runner.current(pair.workflow.node).unwrap().unwrap();
+    assert_ne!(reopened.id, completed.id);
+    assert_eq!(reopened.revision, completed.revision);
+    assert_eq!(reopened.node, "design", "reopened");
+    assert_eq!(runner.get(completed.id).unwrap().unwrap(), completed);
+    // A changed design is new work, not evidence to restore.
     for task in [&pair.legacy, &pair.workflow] {
-        let certificates = design_certificates(task);
-        assert_eq!(certificates.len(), 2);
-        assert_eq!(certificates[0].digest, certificates[1].digest);
-        assert!(certificates[1].body.starts_with("Restored:"));
+        set_design(task, "Use a tree for the reopened design.");
     }
+    let turns = [pair.legacy_agent.turns, pair.workflow_agent.turns];
+    advance_until(&mut pair, "planning");
+    assert!(pair.legacy_agent.turns > turns[0], "reopened: work resumes");
+    assert!(pair.workflow_agent.turns > turns[1], "reopened: work resumes");
 }
-
 #[test]
 fn an_open_intent_request_resumes_after_adoption_and_allows_rollback() {
     use crate::lifecycle::workflow::migration::{adopt, detach, preview_adoption, preview_detach};
@@ -214,40 +249,6 @@ fn an_open_intent_request_resumes_after_adoption_and_allows_rollback() {
     }
     let fleet = &pair.workflow.fleet;
     detach(fleet, &preview_detach(fleet, pair.run_id).unwrap()).unwrap();
-    advance_until(&mut pair, "planning");
-}
-
-#[test]
-fn reopening_a_completed_task_retains_the_completed_run_and_resumes_work() {
-    let mut pair = Pair::with_tasks(automated_default(), "design", &[], configured_task);
-    for task in [&pair.legacy, &pair.workflow] {
-        lifecycle::set_lifecycle_by_user_because(
-            &task.fleet,
-            task.node,
-            "done",
-            Some("Mark the task complete."),
-        )
-        .unwrap();
-    }
-    assert_eq!(pair.run_legacy(), Outcome::Done);
-    assert_eq!(pair.run_workflow(), Outcome::Done);
-    let completed = pair.graph_run();
-
-    for task in [&pair.legacy, &pair.workflow] {
-        lifecycle::set_lifecycle_by_user_because(
-            &task.fleet,
-            task.node,
-            "design",
-            Some("Reopen the design."),
-        )
-        .unwrap();
-    }
-    let runner = Runner::new(&pair.workflow.fleet);
-    let reopened = runner.current(pair.workflow.node).unwrap().unwrap();
-    assert_ne!(reopened.id, completed.id);
-    assert_eq!(reopened.revision, completed.revision);
-    assert_eq!(reopened.node, "design");
-    assert_eq!(runner.get(completed.id).unwrap().unwrap(), completed);
     advance_until(&mut pair, "planning");
 }
 

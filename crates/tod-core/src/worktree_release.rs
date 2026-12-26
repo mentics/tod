@@ -262,22 +262,41 @@ mod tests {
         std::fs::read_to_string(&p.log).map(|t| t.lines().map(str::to_string).collect()).unwrap_or_default()
     }
 
+    /// Wake-ups of a parked node, before and after its lease is given back.
+    ///
+    /// Shepherd gap 68 second review: wake-ups that find every check current
+    /// (every few minutes while a pull request waits) only look at the made
+    /// worktree; they do not count as using it, so the idle period still
+    /// elapses and the lease is given back.
+    ///
     /// Shepherd gap 68 review, point 1: a parked node with checks that passed
     /// for its pushed head, woken again and again (a webhook, a timer),
     /// never leases a worktree; a new head makes one, once, and runs the
     /// check again.
     #[test]
-    fn a_parked_node_whose_checks_passed_for_its_head_never_leases_a_worktree_when_woken() {
+    fn wake_ups_neither_hold_a_parked_worktree_nor_lease_it_again_until_the_head_moves() {
         let p = parked("pr_draft");
         let leased_dir = provision::node_location(&p.fx.fleet, &p.node).unwrap().unwrap().directory().unwrap();
         let leased_dir = leased_dir.host_path().unwrap().to_path_buf();
+
+        // Made: wake-ups with current checks do not stamp a use.
+        assert!(p.made());
+        let stamped = used_at(&p);
+        for wake in 0..5 {
+            let round = crate::checks::run_stale(&p.fx.fleet, p.fx.node, "pr_draft").unwrap();
+            assert!(round.clear() && round.runs.len() == 1, "made, wake {wake}: {round:?}");
+            assert_eq!(used_at(&p), stamped, "made, wake {wake} stamped a use");
+        }
+        assert!(due(&p.fx.fleet).unwrap().len() == 1, "still idle after the wake-ups");
+
+        // Released: wake-ups do not lease it again.
         let released = release_due(&p.fx.fleet).unwrap();
-        assert_eq!(released.released.len(), 1, "{released:?}");
+        assert_eq!(released.released.len(), 1, "released after the wake-ups: {released:?}");
         assert!(!p.made());
         let first_ran = p.fx.fleet.read(|c| tod_store::check_runs::CheckRunRepo::new(c).latest(p.fx.node, "pr_draft", "", "true")).unwrap().unwrap();
         for wake in 0..6 {
             let round = crate::checks::run_stale(&p.fx.fleet, p.fx.node, "pr_draft").unwrap();
-            assert!(round.clear() && round.runs.len() == 1, "wake {wake}: {round:?}");
+            assert!(round.clear() && round.runs.len() == 1, "released, wake {wake}: {round:?}");
             assert!(!p.made(), "wake {wake} leased a worktree again");
         }
         assert_eq!(treehouse_calls(&p).len(), 1, "only the one return: {:?}", treehouse_calls(&p));
@@ -298,7 +317,7 @@ mod tests {
         git(&p.repo, &["worktree", "remove", "--force", leased_dir.to_str().unwrap()]);
         git(&p.repo, &["branch", "-q", "-D", &p.branch]);
         let round = crate::checks::run_stale(&p.fx.fleet, p.fx.node, "pr_draft").unwrap();
-        assert!(round.clear(), "{round:?}");
+        assert!(round.clear(), "moved head: {round:?}");
         assert!(p.made(), "a moved head needs its files");
         assert!(round.runs[0].ran_at > first_ran.ran_at, "the check ran again for the new head");
     }
@@ -316,37 +335,9 @@ mod tests {
         assert!(!p.made());
     }
 
-    /// A parked node (not done) used just now is not due.
-    #[test]
-    fn a_parked_node_used_just_now_is_not_due() {
-        let p = parked("pr_draft");
-        p.set_used(tod_store::outline::uuid_blob::now_ms());
-        assert!(due(&p.fx.fleet).unwrap().is_empty());
-    }
-
     fn used_at(p: &Parked) -> i64 {
         p.fx.fleet.reload_if_stale().unwrap();
         p.fx.fleet.read(|c| tod_store::fleet::repos::files_location::FilesLocationRepo::new(c).used_at(&p.node)).unwrap().unwrap()
-    }
-
-    /// Shepherd gap 68 second review: wake-ups that find every check current
-    /// (every few minutes while a pull request waits) only look at the made
-    /// worktree; they do not count as using it, so the idle period still
-    /// elapses and the lease is given back.
-    #[test]
-    fn wake_ups_that_find_checks_current_do_not_keep_a_made_worktree_from_release() {
-        let p = parked("pr_draft");
-        assert!(p.made());
-        let stamped = used_at(&p);
-        for wake in 0..5 {
-            let round = crate::checks::run_stale(&p.fx.fleet, p.fx.node, "pr_draft").unwrap();
-            assert!(round.clear() && round.runs.len() == 1, "wake {wake}: {round:?}");
-            assert_eq!(used_at(&p), stamped, "wake {wake} stamped a use");
-        }
-        assert!(due(&p.fx.fleet).unwrap().len() == 1, "still idle after the wake-ups");
-        let report = release_due(&p.fx.fleet).unwrap();
-        assert_eq!(report.released.len(), 1, "{report:?}");
-        assert!(!p.made());
     }
 
     /// tod's real layout: the superproject has a submodule, the node's work is
@@ -380,100 +371,102 @@ mod tests {
         (dir, vendor)
     }
 
-    /// A node with submodule work that is pushed and whose pointer was never
-    /// committed is released after idle, and then its passed checks answer from
-    /// the remotes: no lease is made again, however often it is woken.
+    /// A node with submodule work. The release stays strict: uncommitted or
+    /// untracked files in a submodule, or a submodule commit no remote has, keep
+    /// the lease. Once that work is pushed, with a superproject pointer that was
+    /// never committed, it is released after idle, and then its passed checks
+    /// answer from the remotes: no lease is made again, however often it is woken.
     #[test]
-    fn a_node_with_pushed_submodule_work_is_released_and_never_leased_again() {
+    fn submodule_work_keeps_the_lease_until_pushed_and_is_never_leased_again() {
         let p = parked("pr_draft");
-        let (_dir, _vendor) = with_submodule_work(&p);
-        let round = crate::checks::run_stale(&p.fx.fleet, p.fx.node, "pr_draft").unwrap();
-        assert!(round.clear() && round.runs.len() == 1, "{round:?}");
-        let ran = p.fx.fleet.read(|c| tod_store::check_runs::CheckRunRepo::new(c).latest(p.fx.node, "pr_draft", "", "true")).unwrap().unwrap();
+        let (_dir, vendor) = with_submodule_work(&p);
+        let latest = || {
+            p.fx.fleet.read(|c| tod_store::check_runs::CheckRunRepo::new(c).latest(p.fx.node, "pr_draft", "", "true")).unwrap().unwrap()
+        };
+
+        std::fs::write(vendor.join("wip.txt"), "wip").unwrap();
+        let report = release_due(&p.fx.fleet).unwrap();
+        assert!(report.released.is_empty() && report.kept.len() == 1, "dirty submodule: {report:?}");
+        assert!(report.kept[0].1.contains("uncommitted"), "dirty submodule: {report:?}");
+        assert!(p.made(), "dirty submodule");
+        std::fs::remove_file(vendor.join("wip.txt")).unwrap();
+
+        git(&vendor, &["commit", "-q", "--allow-empty", "-m", "local only"]);
+        let report = release_due(&p.fx.fleet).unwrap();
+        assert!(report.released.is_empty() && report.kept.len() == 1, "unpushed submodule: {report:?}");
+        assert!(report.kept[0].1.contains("no remote has"), "unpushed submodule: {report:?}");
+        assert!(p.made(), "unpushed submodule");
+        git(&vendor, &["push", "-q", "origin", &p.branch]);
+
         // The checks run for exactly these heads: submodule HEAD, not pointer.
+        let round = crate::checks::run_stale(&p.fx.fleet, p.fx.node, "pr_draft").unwrap();
+        assert!(round.clear() && round.runs.len() == 1, "pushed: {round:?}");
+        let ran = latest();
         p.idle();
         let report = release_due(&p.fx.fleet).unwrap();
         assert_eq!(report.released.len(), 1, "a moved pointer must not keep the lease: {report:?}");
-        assert!(!p.made());
+        assert!(!p.made(), "pushed: released");
         // A push of a released location is nothing to push, not a failure.
-        assert_eq!(provision::push_node_branch(&p.fx.fleet, &p.node).unwrap(), None);
+        assert_eq!(provision::push_node_branch(&p.fx.fleet, &p.node).unwrap(), None, "pushed: released");
         for wake in 0..4 {
             let round = crate::checks::run_stale(&p.fx.fleet, p.fx.node, "pr_draft").unwrap();
             assert!(round.clear() && round.runs.len() == 1, "wake {wake}: {round:?}");
             assert!(!p.made(), "wake {wake} leased a worktree again");
         }
         assert_eq!(treehouse_calls(&p).len(), 1, "only the one return: {:?}", treehouse_calls(&p));
-        let after = p.fx.fleet.read(|c| tod_store::check_runs::CheckRunRepo::new(c).latest(p.fx.node, "pr_draft", "", "true")).unwrap().unwrap();
-        assert_eq!(after.ran_at, ran.ran_at, "the check was not run again");
-    }
-
-    /// The release stays strict: uncommitted or untracked files in a submodule,
-    /// or a submodule commit no remote has, keep the lease.
-    #[test]
-    fn a_dirty_or_unpushed_submodule_keeps_the_lease() {
-        let p = parked("pr_draft");
-        let (_dir, vendor) = with_submodule_work(&p);
-        std::fs::write(vendor.join("wip.txt"), "wip").unwrap();
-        let report = release_due(&p.fx.fleet).unwrap();
-        assert!(report.released.is_empty() && report.kept.len() == 1, "{report:?}");
-        assert!(report.kept[0].1.contains("uncommitted"), "{report:?}");
-        assert!(p.made());
-        std::fs::remove_file(vendor.join("wip.txt")).unwrap();
-        git(&vendor, &["commit", "-q", "--allow-empty", "-m", "local only"]);
-        let report = release_due(&p.fx.fleet).unwrap();
-        assert!(report.released.is_empty() && report.kept.len() == 1, "{report:?}");
-        assert!(report.kept[0].1.contains("no remote has"), "{report:?}");
-        assert!(p.made());
-        git(&vendor, &["push", "-q", "origin", &p.branch]);
-        let report = release_due(&p.fx.fleet).unwrap();
-        assert_eq!(report.released.len(), 1, "{report:?}");
+        assert_eq!(latest().ran_at, ran.ran_at, "the check was not run again");
     }
 
     /// `due` and `release_due`: Working nodes, a node before `pr_draft` and a
-    /// node used lately are skipped; a parked idle clean pushed one is released.
+    /// node used lately are skipped; a parked idle clean pushed one is released,
+    /// a dirty one kept.
     #[test]
     fn only_a_parked_idle_clean_pushed_node_is_released() {
         // A node before pr_draft: skipped.
         let p = parked("active");
-        assert!(due(&p.fx.fleet).unwrap().is_empty());
-        assert_eq!(release_due(&p.fx.fleet).unwrap(), Released::default());
-        assert!(p.made());
-        drop(p);
+        assert!(due(&p.fx.fleet).unwrap().is_empty(), "before pr_draft");
+        assert_eq!(release_due(&p.fx.fleet).unwrap(), Released::default(), "before pr_draft");
+        assert!(p.made(), "before pr_draft");
+        p.fx.fleet
+            .enqueue_outline(OutlineMutation::SetLifecycle { node_id: p.fx.node, state: "pr_draft".into() })
+            .unwrap();
+        p.fx.fleet.writer().flush().unwrap();
+        p.fx.fleet.reload_if_stale().unwrap();
 
-        // A node used lately: skipped, whatever its state.
-        let p = parked("pr_draft");
-        p.set_used(tod_store::outline::uuid_blob::now_ms() - 60_000);
-        assert!(due(&p.fx.fleet).unwrap().is_empty());
-        assert!(release_due(&p.fx.fleet).unwrap().released.is_empty());
-        assert!(p.made());
+        // A parked node (not done) used just now is not due, nor one used lately.
+        for ago in [0, 60_000] {
+            p.set_used(tod_store::outline::uuid_blob::now_ms() - ago);
+            assert!(due(&p.fx.fleet).unwrap().is_empty(), "used {ago}ms ago");
+            assert!(release_due(&p.fx.fleet).unwrap().released.is_empty(), "used {ago}ms ago");
+            assert!(p.made(), "used {ago}ms ago");
+        }
 
         // A node being worked on by the app: skipped.
         p.idle();
+        assert_eq!(due(&p.fx.fleet).unwrap().len(), 1, "idle: due before the run");
         let node = p.fx.node;
         let lease = tod_store::activity::ActivityLease::start(&p.fx.fleet, node, tod_store::activity::KIND_RUN, "test-run").unwrap();
         p.fx.fleet.writer().flush().unwrap();
         p.fx.fleet.reload_if_stale().unwrap();
         assert!(due(&p.fx.fleet).unwrap().is_empty(), "a node with a live run is not due");
-        assert!(p.made());
+        assert!(p.made(), "live run");
         lease.end(&p.fx.fleet).unwrap();
-        drop(p);
 
         // Parked, idle, clean and pushed: released; a dirty one is kept.
-        let p = parked("pr_draft");
         let dir = provision::node_location(&p.fx.fleet, &p.node).unwrap().unwrap().directory().unwrap();
         let dir = dir.host_path().unwrap().to_path_buf();
         std::fs::write(dir.join("wip.txt"), "wip").unwrap();
-        assert_eq!(due(&p.fx.fleet).unwrap().len(), 1);
+        assert_eq!(due(&p.fx.fleet).unwrap().len(), 1, "dirty: due");
         let report = release_due(&p.fx.fleet).unwrap();
-        assert!(report.released.is_empty() && report.kept.len() == 1, "{report:?}");
-        assert!(report.kept[0].1.contains("uncommitted"), "{report:?}");
-        assert!(p.made());
+        assert!(report.released.is_empty() && report.kept.len() == 1, "dirty: {report:?}");
+        assert!(report.kept[0].1.contains("uncommitted"), "dirty: {report:?}");
+        assert!(p.made(), "dirty");
         std::fs::remove_file(dir.join("wip.txt")).unwrap();
         let report = release_due(&p.fx.fleet).unwrap();
-        assert_eq!(report.released.len(), 1, "{report:?}");
-        assert!(!p.made());
-        assert_eq!(treehouse_calls(&p).len(), 1);
+        assert_eq!(report.released.len(), 1, "clean: {report:?}");
+        assert!(!p.made(), "clean");
+        assert_eq!(treehouse_calls(&p).len(), 1, "clean");
         // Nothing left to release.
-        assert!(due(&p.fx.fleet).unwrap().is_empty());
+        assert!(due(&p.fx.fleet).unwrap().is_empty(), "nothing left to release");
     }
 }

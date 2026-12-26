@@ -144,69 +144,60 @@ fn timeline_titles(root: &PathBuf, node: Uuid) -> Vec<String> {
 }
 
 #[test]
-fn answering_an_option_records_the_shepherd() {
+fn operator_answers_record_who_answered_refuse_bad_ones_and_move_the_node_back() {
     let (root, node) = data_root();
+
+    // Step "an option": the shepherd is recorded.
     let short = ask(&root, node, "Which way?", &["left", "right"], &[]);
     let shepherd = env(&[ON, ("TOD_ACTOR", "shepherd:abc")]);
     let out = cli_with(&root, &shepherd, &["decisions", "answer", &short, "--option", "2"]).unwrap();
-    assert!(out.starts_with(&format!("ok {short} answered \"right\"")), "{out}");
-    assert_eq!(answer_actors(&root, &short), [(Some(2), None, "shepherd:abc".to_string())]);
-    assert!(timeline_titles(&root, node).contains(&"shepherd abc answered a request".to_string()));
+    assert!(out.starts_with(&format!("ok {short} answered \"right\"")), "an option: {out}");
+    assert_eq!(answer_actors(&root, &short), [(Some(2), None, "shepherd:abc".to_string())], "an option");
+    assert!(timeline_titles(&root, node).contains(&"shepherd abc answered a request".to_string()), "an option");
     let shown = cli_with(&root, &shepherd, &["decisions", "show", &short]).unwrap();
-    assert!(shown.contains("answered"), "{shown}");
-}
+    assert!(shown.contains("answered"), "an option: {shown}");
 
-#[test]
-fn answering_without_an_actor_records_the_operator() {
-    let (root, node) = data_root();
-    let short = ask(&root, node, "Which way?", &["left", "right"], &[]);
+    // Step "no actor": the operator is recorded.
+    assert!(!timeline_titles(&root, node).contains(&"operator answered a request".to_string()), "no actor");
+    let short = ask(&root, node, "Which side?", &["left", "right"], &[]);
     cli_with(&root, env(&[ON]), &["decisions", "answer", &short, "--option", "1"]).unwrap();
-    assert_eq!(answer_actors(&root, &short), [(Some(1), None, ACTOR_USER.to_string())]);
-    assert!(timeline_titles(&root, node).contains(&"operator answered a request".to_string()));
-}
+    assert_eq!(answer_actors(&root, &short), [(Some(1), None, ACTOR_USER.to_string())], "no actor");
+    assert!(timeline_titles(&root, node).contains(&"operator answered a request".to_string()), "no actor");
 
-#[test]
-fn answering_free_text_records_it() {
-    let (root, node) = data_root();
+    // Step "free text": the text is recorded.
     let short = ask(&root, node, "What is the name?", &[], &[]);
     let out = cli_with(&root, env(&[ON, ("TOD_ACTOR", "shepherd:s2")]), &["decisions", "answer", &short, "--text", "Mabel"])
         .unwrap();
-    assert!(out.contains("\"Mabel\""), "{out}");
-    assert_eq!(answer_actors(&root, &short), [(None, Some("Mabel".to_string()), "shepherd:s2".to_string())]);
-}
+    assert!(out.contains("\"Mabel\""), "free text: {out}");
+    assert_eq!(answer_actors(&root, &short), [(None, Some("Mabel".to_string()), "shepherd:s2".to_string())], "free text");
 
-#[test]
-fn an_answer_needs_an_option_or_text_and_a_valid_option() {
-    let (root, node) = data_root();
-    let short = ask(&root, node, "Which way?", &["left", "right"], &[]);
+    // Step "bad answers": each is refused and nothing is recorded.
+    let short = ask(&root, node, "Which road?", &["left", "right"], &[]);
     let on = env(&[ON]);
     let err = cli_with(&root, &on, &["decisions", "answer", &short]).unwrap_err().to_string();
-    assert!(err.contains("--option") && err.contains("--text"), "{err}");
+    assert!(err.contains("--option") && err.contains("--text"), "bad answers: {err}");
     let err = cli_with(&root, &on, &["decisions", "answer", &short, "--option", "0"]).unwrap_err().to_string();
-    assert!(err.contains("option number"), "{err}");
+    assert!(err.contains("option number"), "bad answers: {err}");
     let err = cli_with(&root, &on, &["decisions", "answer", &short, "--option", "7"]).unwrap_err().to_string();
-    assert!(err.contains("no option 7"), "{err}");
-    assert!(answer_actors(&root, &short).is_empty());
+    assert!(err.contains("no option 7"), "bad answers: {err}");
+    assert!(answer_actors(&root, &short).is_empty(), "bad answers: something was recorded");
     let err = cli_with(&root, env(&[ON, ("TOD_ACTOR", "someone")]), &["decisions", "answer", &short, "--option", "1"])
         .unwrap_err()
         .to_string();
-    assert!(err.contains("TOD_ACTOR"), "{err}");
-    assert!(answer_actors(&root, &short).is_empty());
-}
+    assert!(err.contains("TOD_ACTOR"), "bad answers: {err}");
+    assert!(answer_actors(&root, &short).is_empty(), "bad answers: something was recorded");
 
-#[test]
-fn an_option_that_moves_the_node_back_moves_it() {
-    let (root, node) = data_root();
+    // Step "moves back" (last: it moves the node).
     set_lifecycle(&root, node, "review");
     let short = ask(&root, node, "Rebuild it?", &["rebuild", "leave"], &["--moves-to", "1:active"]);
     let out = cli_with(&root, env(&[ON, ("TOD_ACTOR", "shepherd:abc")]), &["decisions", "answer", &short, "--option", "1"])
         .unwrap();
-    assert!(out.contains("sent back to active"), "{out}");
+    assert!(out.contains("sent back to active"), "moves back: {out}");
     let state = InterviewClient::new(&root, ACTOR_USER)
         .read(|conn| Ok(tod_store::outline::repos::NodeRepo::new(conn).get_lifecycle(node)?.unwrap()))
         .unwrap();
-    assert_eq!(state, "active");
-    assert_eq!(answer_actors(&root, &short), [(Some(1), None, "shepherd:abc".to_string())]);
+    assert_eq!(state, "active", "moves back");
+    assert_eq!(answer_actors(&root, &short), [(Some(1), None, "shepherd:abc".to_string())], "moves back");
 }
 
 #[test]

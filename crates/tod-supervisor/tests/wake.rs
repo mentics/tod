@@ -4,15 +4,13 @@
 //! must show up on the orchestrator, the hold must be taken and released,
 //! and a Claude session file must be mirrored.
 
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+mod common;
+
+use common::{Temp, fake_relay, git, media, seed, serve};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tod_core::autopilot::Budget;
-use tod_store::fleet::FleetStore;
-use tod_store::outline::{Capability, CreatePosition, OutlineMutation};
 use tod_store::waits::{NewWait, WaitRepo};
 use tod_supervisor::agent::AgentKind;
 use tod_supervisor::hold::{Holder, RelayHolder};
@@ -20,41 +18,6 @@ use tod_supervisor::orchestrator::Orchestrator;
 use tod_supervisor::transcripts::TranscriptStore;
 use tod_supervisor::{Config, Woke, wake};
 use uuid::Uuid;
-
-struct Temp(PathBuf);
-
-impl Drop for Temp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-/// A relay stand-in: answers 200 to anything and records the request lines.
-fn fake_relay() -> (String, Arc<Mutex<Vec<String>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let log = seen.clone();
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let mut stream: TcpStream = stream;
-            let mut buf = [0u8; 4096];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let head = String::from_utf8_lossy(&buf[..n]);
-            if let Some(line) = head.lines().next() {
-                log.lock().unwrap().push(line.to_string());
-            }
-            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-        }
-    });
-    (url, seen)
-}
 
 /// A holder that notes whether the supervisor's local copy of the database
 /// existed when each hold was taken, and passes the call on to the relay.
@@ -74,87 +37,32 @@ impl Holder for SeedWatcher {
     }
 }
 
-/// The user's app database: a node in `active` with Files and a two-step plan.
+/// The shared node, with where its repository is on the user's machine (the
+/// supervisor points its copy at its own checkout).
 fn app_database(root: &Path) -> Uuid {
-    let fleet = FleetStore::open(root).unwrap();
-    fleet
-        .enqueue_outline(OutlineMutation::CreateList { slug: "t".into(), title: "T".into() })
+    common::app_database(root, |fleet, node| {
+        tod_store::fleet::places::pick_matching(
+            fleet,
+            &node.to_string(),
+            &tod_store::fleet::FilesPlace {
+                repo: Some("C:/Users/someone/src/repo".into()),
+                ..Default::default()
+            },
+        )
         .unwrap();
-    let list_id = fleet.list_outline_lists().unwrap()[0].id;
-    let node = Uuid::new_v4();
-    fleet
-        .enqueue_outline(OutlineMutation::CreateNode {
-            node_id: Some(node),
-            list_id,
-            parent_id: None,
-            anchor_id: None,
-            position: CreatePosition::Below,
-            title: "Cloud node".into(),
-        })
-        .unwrap();
-    fleet
-        .enqueue_outline(OutlineMutation::EnableCapabilities {
-            node_id: node,
-            capabilities: vec![Capability::Spec, Capability::Files],
-        })
-        .unwrap();
-    fleet.writer().flush().unwrap();
-    // Where the repository is on the user's machine; the supervisor points
-    // its copy at its own checkout.
-    tod_store::fleet::places::pick_matching(
-        &fleet,
-        &node.to_string(),
-        &tod_store::fleet::FilesPlace {
-            repo: Some("C:/Users/someone/src/repo".into()),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    for n in 0..2 {
-        fleet
-            .enqueue_outline(OutlineMutation::CreatePlanStep {
-                step_id: None,
-                node_id: node,
-                after_id: None,
-                before: false,
-                body: format!("Step {n}"),
-            })
-            .unwrap();
-    }
-    fleet.writer().flush().unwrap();
-    tod_core::lifecycle::set_lifecycle(&fleet, node, "active").unwrap();
-    fleet.writer().flush().unwrap();
-    node
-}
-
-fn media() -> tod_core::media::MediaPaths {
-    tod_core::media::MediaPaths::from_media_root(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("tod").join("media"),
-    )
-    .unwrap()
+    })
 }
 
 #[test]
 fn a_wake_runs_the_node_and_its_work_reaches_the_orchestrator() {
-    let tmp = Temp(std::env::temp_dir().join(format!("tod-supervisor-wake-{}", Uuid::new_v4())));
+    let tmp = Temp::new("wake");
     let base = tmp.0.clone();
-    std::fs::create_dir_all(&base).unwrap();
 
     // The orchestrator, seeded with the app's database.
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let orch_url = format!("http://{}", listener.local_addr().unwrap());
-    let server = tod_orchestrator::Server::new(tod_orchestrator::Config {
-        base: base.join("orchestrator"),
-        tod_cli: "tod-cli-not-used".into(),
-        tod_cli_prefix: Vec::new(),
-    }).unwrap();
-    std::thread::spawn(move || server.serve(listener));
+    let orch_url = serve(&base);
     let app = base.join("app");
     let node = app_database(&app);
-    let snap = base.join("snap.db");
-    tod_store::sync::snapshot(&app.join("tod.db"), &snap).unwrap();
-    let seeded = ureq::post(format!("{orch_url}/users/alice/seed")).send(std::fs::read(&snap).unwrap()).unwrap();
-    assert_eq!(seeded.status(), 200);
+    seed(&orch_url, &app, &base.join("snap.db"));
     let orchestrator = Orchestrator::new(orch_url.clone(), "alice", node.to_string());
     let seed_seq = orchestrator.changes_after(0).unwrap().last_seq;
 
@@ -443,25 +351,15 @@ impl tod_core::scheduler::Scheduler for FakeScheduler {
 
 /// A node whose checkout has a submodule `kb` on a shared branch holding a
 /// commit of its own: the push at a boundary cannot take it, and says which
-/// repository.
-fn wake_with_unpushable_submodule(stop_marker: bool) -> anyhow::Result<Woke> {
-    let tmp = Temp(std::env::temp_dir().join(format!("tod-supervisor-pushfail-{}", Uuid::new_v4())));
+/// repository. A user's stop then wins over that failing boundary push.
+#[test]
+fn a_failing_boundary_push_fails_the_run_and_a_users_stop_does_not_hide_it() {
+    let tmp = Temp::new("pushfail");
     let base = tmp.0.clone();
-    std::fs::create_dir_all(&base).unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let orch_url = format!("http://{}", listener.local_addr().unwrap());
-    let server = tod_orchestrator::Server::new(tod_orchestrator::Config {
-        base: base.join("orchestrator"),
-        tod_cli: "tod-cli-not-used".into(),
-        tod_cli_prefix: Vec::new(),
-    })
-    .unwrap();
-    std::thread::spawn(move || server.serve(listener));
+    let orch_url = serve(&base);
     let app = base.join("app");
     let node = app_database(&app);
-    let snap = base.join("snap.db");
-    tod_store::sync::snapshot(&app.join("tod.db"), &snap).unwrap();
-    ureq::post(format!("{orch_url}/users/alice/seed")).send(std::fs::read(&snap).unwrap()).unwrap();
+    seed(&orch_url, &app, &base.join("snap.db"));
     let orchestrator = Orchestrator::new(orch_url, "alice", node.to_string());
 
     let id = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "protocol.file.allow=always"];
@@ -494,40 +392,36 @@ fn wake_with_unpushable_submodule(stop_marker: bool) -> anyhow::Result<Woke> {
     g(&kb, &["commit", "-qm", "work on another branch"]);
 
     let state_dir = base.join("supervisor");
-    std::fs::create_dir_all(&state_dir).unwrap();
-    if stop_marker {
-        std::fs::write(state_dir.join(tod_core::autopilot::STOP_NOW_REQUEST_FILE), "").unwrap();
-    }
-    wake(Config {
-        orchestrator,
-        node,
-        workspace,
-        state_dir,
-        agent: AgentKind::Mock,
-        holder: Arc::new(RelayHolder::new(fake_relay().0)),
-        transcripts: None,
-        media: media(),
-        budget: Budget { max_sessions: 1, max_run_sessions: 1, max_duration: Duration::from_secs(600), max_run_duration: Duration::from_secs(600) },
-        guards: Default::default(),
-        poll: Duration::from_millis(20),
-        push_branch: true,
-        scheduler: None,
-        sandbox: "node-test".into(),
-    })
-}
+    let run = || {
+        wake(Config {
+            orchestrator: orchestrator.clone(),
+            node,
+            workspace: workspace.clone(),
+            state_dir: state_dir.clone(),
+            agent: AgentKind::Mock,
+            holder: Arc::new(RelayHolder::new(fake_relay().0)),
+            transcripts: None,
+            media: media(),
+            budget: Budget { max_sessions: 1, max_run_sessions: 1, max_duration: Duration::from_secs(600), max_run_duration: Duration::from_secs(600) },
+            guards: Default::default(),
+            poll: Duration::from_millis(20),
+            push_branch: true,
+            scheduler: None,
+            sandbox: "node-test".into(),
+        })
+    };
 
-#[test]
-fn a_push_that_fails_at_a_boundary_fails_the_run_naming_the_repository() {
-    let err = wake_with_unpushable_submodule(false).expect_err("the run carried on past a push that failed");
+    // Scenario: a push that fails at a boundary fails the run.
+    let err = run().expect_err("boundary push: the run carried on past a push that failed");
     let text = format!("{err:#}");
-    assert!(text.contains("submodule kb") && text.contains("shared/other"), "{text}");
-}
+    assert!(text.contains("submodule kb") && text.contains("shared/other"), "boundary push: {text}");
 
-#[test]
-fn a_users_stop_wins_over_a_failing_boundary_push_and_the_exit_push_still_reports_it() {
-    // The stop is honored at the boundary (not a failure of the boundary
-    // push); the push at the end of the run then fails it, naming the repository.
-    let err = wake_with_unpushable_submodule(true).expect_err("the exit push hid its failure");
+    // Scenario: the user's stop. It is honored at the boundary (not a failure
+    // of the boundary push); the push at the end of the run then fails it,
+    // naming the repository.
+    let marker = state_dir.join(tod_core::autopilot::STOP_NOW_REQUEST_FILE);
+    std::fs::write(&marker, "").unwrap();
+    let err = run().expect_err("user's stop: the exit push hid its failure");
     let text = format!("{err:#}");
-    assert!(text.contains("when the run ended") && text.contains("submodule kb"), "{text}");
+    assert!(text.contains("when the run ended") && text.contains("submodule kb"), "user's stop: {text}");
 }

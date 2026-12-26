@@ -2970,7 +2970,20 @@ mod tests {
         fx.runners.tick();
         fx.runners.inner.gate_rechecks.lock().unwrap().make_all_due(now_ms());
         fx.runners.tick();
-        std::thread::sleep(std::time::Duration::from_secs(3));
+        // The look runs on its own thread and holds the node's slot until it is
+        // done: the node can be taken again only once it has finished.
+        let looked = (0..200).any(|_| {
+            let mut schedule = fx.runners.inner.gate_rechecks.lock().unwrap();
+            let finished = !schedule.take_due(&[fx.node], i64::MAX / 2).is_empty();
+            if finished {
+                schedule.checked(fx.node, now_ms());
+                return true;
+            }
+            drop(schedule);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            false
+        });
+        assert!(looked, "the gate re-check never finished");
         assert_eq!(failing_gate_nodes(&store).unwrap(), [fx.node], "a failing gate stays a stop");
         // The world fixes it.
         {

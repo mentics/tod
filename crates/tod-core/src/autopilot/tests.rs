@@ -741,8 +741,16 @@ fn autopilot(fx: &Fixture, budget: Budget) -> Autopilot {
         .with_housekeeping_gap(Duration::ZERO)
 }
 
+/// The default lifecycle, once, from `proposed` to `done`: every phase runs,
+/// the independent evaluator certifies verification's evidence and the node
+/// goes on to review, a review that finds something is followed by a fix and
+/// another review, and (find-it-first 6h) every review round is two fresh
+/// sessions at once, the main reviewer (the round's lead) and the risk
+/// reviewer, recording into the node's one findings list; their openings are
+/// the same up to each one's assignment. `--agent mock` plays both.
 #[test]
-fn takes_a_node_from_proposed_to_done() {
+fn a_whole_run_reaches_done_with_certified_verification_and_two_reviewers_each_round() {
+    use tod_store::review::Reviewer;
     let fx = setup();
     retire_outside_criteria(&fx);
     let mut agent = FakeAgent::new(&fx.fleet);
@@ -754,8 +762,9 @@ fn takes_a_node_from_proposed_to_done() {
         .iter()
         .map(|s| format!("{} {}->{}", s.step, s.from, s.to))
         .collect();
-    assert_eq!(outcome, Outcome::Done, "{steps:#?}");
-    assert_eq!(lifecycle::current_state(&fx.fleet, fx.node).unwrap(), "done");
+    // The run itself.
+    assert_eq!(outcome, Outcome::Done, "whole run: {steps:#?}");
+    assert_eq!(lifecycle::current_state(&fx.fleet, fx.node).unwrap(), "done", "whole run");
     for step in [
         "phase",
         "evaluate",
@@ -765,15 +774,76 @@ fn takes_a_node_from_proposed_to_done() {
         "pr",
         "advance",
     ] {
-        assert!(steps.iter().any(|s| s.starts_with(step)), "{step}: {steps:#?}");
+        assert!(steps.iter().any(|s| s.starts_with(step)), "whole run, {step}: {steps:#?}");
     }
     // Saved: a new autopilot reads the same run back.
     let saved = AutopilotState::load(&fx.root, fx.node).unwrap();
-    assert_eq!(saved.outcome, Some(Outcome::Done));
-    assert_eq!(&saved, pilot.state());
-    assert_eq!(saved.current, None);
+    assert_eq!(saved.outcome, Some(Outcome::Done), "saved run");
+    assert_eq!(&saved, pilot.state(), "saved run");
+    assert_eq!(saved.current, None, "saved run");
     // Every finished step's session was ended, not left holding an agent.
-    assert!(agent.sessions.is_empty(), "{:?}", agent.sessions.keys().collect::<Vec<_>>());
+    assert!(agent.sessions.is_empty(), "sessions ended: {:?}", agent.sessions.keys().collect::<Vec<_>>());
+
+    // Verification: the evaluator certifies its evidence, then the node moves on.
+    let names: Vec<&str> = pilot.state().steps.iter().map(|s| s.step.as_str()).collect();
+    assert!(
+        names.windows(3).any(|w| w == ["verification", "evaluate", "advance"]),
+        "verification certified: {outcome:?} {names:?}"
+    );
+    let events = fx
+        .fleet
+        .read(|conn| tod_store::phase::PhaseRepo::new(conn).list_for_node(fx.node))
+        .unwrap();
+    assert!(
+        events.iter().any(|e| e.state == tod_store::phase::VERIFYING
+            && e.kind == tod_store::phase::PHASE_CERTIFY
+            && e.certifier == tod_store::phase::CERTIFIER_INDEPENDENT),
+        "verification certified: the evaluator certified verification's evidence"
+    );
+
+    // Review: the mock reviewer finds one thing the first time, then nothing.
+    let order: Vec<_> = names.iter().copied().filter(|s| matches!(*s, "review" | "fix")).collect();
+    assert_eq!(order, ["review", "fix", "review"], "review then fix then review: {order:?}");
+
+    // Two reviewers each round.
+    let count = |name: &str| names.iter().filter(|s| **s == name).count();
+    assert_eq!(count("review"), 2, "two reviewers: {names:?}");
+    assert_eq!(count("review (risk reviewer)"), 2, "two reviewers: {names:?}");
+    let reviews: Vec<_> = fx
+        .fleet
+        .read(|conn| Ok(ConversationRepo::new(conn).conversations_for_focus(Focus::Node(fx.node))?))
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.protocol == ProtocolKind::Review)
+        .collect();
+    let mains: Vec<_> = reviews.iter().filter(|c| c.reviewer == Some(Reviewer::Main)).collect();
+    let risks: Vec<_> = reviews.iter().filter(|c| c.reviewer == Some(Reviewer::Risk)).collect();
+    assert_eq!((mains.len(), risks.len(), reviews.len()), (2, 2, 4), "two reviewers: {reviews:#?}");
+    for main in &mains {
+        let partner: Vec<_> = risks.iter().filter(|r| r.review_round == Some(main.id)).collect();
+        assert_eq!(partner.len(), 1, "two reviewers: each round has one risk reviewer");
+        assert!(fx.fleet.read(|conn| tod_store::review::round::done(conn, main.id)).unwrap(), "two reviewers: the round is done");
+        // The same opening up to the assignment, byte for byte.
+        let opening = |id| fx.fleet.read(|conn| ConversationRepo::new(conn).opening_context(id)).unwrap().unwrap();
+        let (main_opening, risk_opening) = (opening(main.id), opening(partner[0].id));
+        let (main_shared, main_assignment) = main_opening.split_once("# Your assignment").expect("two reviewers: the main reviewer's assignment");
+        let (risk_shared, risk_assignment) = risk_opening.split_once("# Your assignment").expect("two reviewers: the risk reviewer's assignment");
+        assert_eq!(main_shared, risk_shared, "two reviewers: the shared opening differs");
+        assert_ne!(main_assignment, risk_assignment, "two reviewers: assignments differ");
+        assert!(risk_assignment.contains("(`data-writes`)"), "two reviewers: {risk_assignment}");
+    }
+    // One findings list, each finding naming the reviewer that recorded it.
+    let findings = fx.fleet.read(|conn| Ok(tod_store::review::ReviewRepo::new(conn).list_for_node(fx.node)?)).unwrap();
+    assert!(!findings.is_empty(), "two reviewers: one findings list");
+    assert!(findings.iter().all(|f| f.reviewer.is_some()), "two reviewers: {findings:#?}");
+    fx.fleet.read(|conn| {
+        for finding in findings {
+            let lesson = tod_store::lessons::by_event(conn, &format!("finding:{}", finding.id))?
+                .expect("two reviewers: leaving review captured its finding");
+            assert_eq!(lesson.attribution.review_finding_id, Some(finding.id), "two reviewers: the lesson names it");
+        }
+        Ok(())
+    }).unwrap();
 }
 
 #[test]
@@ -833,64 +903,11 @@ fn review_attempts_the_agent_died_in_are_not_rounds() {
     assert_eq!(reviews, REVIEW_ROUND_LIMIT as usize);
 }
 
-#[test]
-fn a_review_that_never_comes_back_clean_stops_for_the_user_after_the_round_limit() {
-    let fx = setup();
-    retire_outside_criteria(&fx);
-    let mut agent = FakeAgent::new(&fx.fleet);
-    agent.review_never_clean = true;
-    let mut pilot = autopilot(&fx, Budget::default());
-    let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
-    let steps = &pilot.state().steps;
-    match &outcome {
-        Outcome::NeedsHuman { reason: NeedsHuman::ReviewNotConverging { rounds, standing } } => {
-            assert_eq!(*rounds, REVIEW_ROUND_LIMIT);
-            // What the last review recorded, and the fixer's claim on it.
-            assert_eq!(standing.len(), 1, "{standing:?}");
-            assert!(standing[0].contains("Another defect.") && standing[0].contains("fixed"), "{standing:?}");
-        }
-        other => panic!("{other:?} {steps:#?}"),
-    }
-    // Review then fix, the limit's times, and no fix after the last one went
-    // unreviewed past the limit: each a conversation (so a session) of its own.
-    let of = |name: &str| steps.iter().filter(|s| s.step == name).collect::<Vec<_>>();
-    assert_eq!(of("review").len(), REVIEW_ROUND_LIMIT as usize, "{steps:#?}");
-    assert_eq!(of("fix").len(), REVIEW_ROUND_LIMIT as usize, "{steps:#?}");
-    let mut conversations: Vec<_> = of("review").iter().chain(of("fix").iter()).map(|s| s.conversation_id).collect();
-    conversations.sort();
-    conversations.dedup();
-    assert_eq!(conversations.len(), 2 * REVIEW_ROUND_LIMIT as usize, "{steps:#?}");
-    // The node stayed in `review`: nothing the fixer claimed moved it on.
-    assert_eq!(lifecycle::current_state(&fx.fleet, fx.node).unwrap(), "review");
-    // And the user is told why, in words that say what to do.
-    let words = outcome_words(&outcome);
-    assert!(words.contains("rounds of review and fix"), "{words}");
-}
-
 fn outcome_words(outcome: &Outcome) -> String {
     match outcome {
         Outcome::NeedsHuman { reason } => reason.describe(),
         other => format!("{other:?}"),
     }
-}
-
-#[test]
-fn a_review_that_finds_something_is_followed_by_a_fix_and_then_another_review() {
-    let fx = setup();
-    retire_outside_criteria(&fx);
-    let mut agent = FakeAgent::new(&fx.fleet);
-    let mut pilot = autopilot(&fx, Budget::default());
-    let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
-    assert_eq!(outcome, Outcome::Done);
-    let order: Vec<_> = pilot
-        .state()
-        .steps
-        .iter()
-        .map(|s| s.step.as_str())
-        .filter(|s| matches!(*s, "review" | "fix"))
-        .collect();
-    // The mock reviewer finds one thing the first time, then nothing.
-    assert_eq!(order, ["review", "fix", "review"], "{order:?}");
 }
 
 #[test]
@@ -1084,7 +1101,8 @@ fn a_restart_reopens_the_conversation_in_progress() {
     });
     state.save(&fx.root, fx.node).unwrap();
 
-    let mut pilot = autopilot(&fx, Budget::default());
+    // Only the first step is looked at: the run need not go on.
+    let mut pilot = autopilot(&fx, Budget { max_sessions: 1, ..Budget::default() });
     pilot.run(&fx.fleet, &mut agent).unwrap();
     // Picked up again: its opening already carries its guidance.
     let first = pilot.state().steps.first().unwrap();
@@ -1124,7 +1142,8 @@ fn a_requested_fresh_session_starts_a_new_conversation_instead_of_reopening() {
     state.save(&fx.root, fx.node).unwrap();
     AutopilotState::request_fresh_session(&fx.root, fx.node).unwrap();
 
-    let mut pilot = autopilot(&fx, Budget::default());
+    // Only the first step is looked at: the run need not go on.
+    let mut pilot = autopilot(&fx, Budget { max_sessions: 2, ..Budget::default() });
     // The request was taken as the run was set up, so a later run does not
     // start a new session again.
     assert!(!AutopilotState::load(&fx.root, fx.node).unwrap().fresh_session);
@@ -1160,7 +1179,8 @@ fn a_local_runner_consumes_request_rows_and_starts_a_new_session_for_one() {
             .unwrap();
     }
 
-    let mut pilot = autopilot(&fx, Budget::default());
+    // Only the first step is looked at: the run need not go on.
+    let mut pilot = autopilot(&fx, Budget { max_sessions: 2, ..Budget::default() });
     pilot.run(&fx.fleet, &mut agent).unwrap();
     let first = pilot.state().steps.first().unwrap();
     assert_ne!(first.conversation_id, Some(id), "the earlier conversation was not reopened");
@@ -1523,38 +1543,6 @@ fn the_evidence_evaluator_audits_verification_and_stops_when_stuck() {
     assert!(audit.contains("audit the evidence"), "{audit}");
 }
 
-/// Without the rejection, the evaluator certifies verification's evidence
-/// and the node goes on to review.
-#[test]
-fn the_evidence_evaluator_certifies_and_the_node_moves_on() {
-    let fx = setup();
-    retire_outside_criteria(&fx);
-    fx.fleet
-        .enqueue_outline(OutlineMutation::SetLifecycle { node_id: fx.node, state: "verifying".into() })
-        .unwrap();
-    fx.fleet.writer().flush().unwrap();
-    let conn = rusqlite::Connection::open(fx.fleet.paths().db()).unwrap();
-    conn.execute("UPDATE node_plan_steps SET status = 'implemented'", []).unwrap();
-    drop(conn);
-    fx.fleet.reload_if_stale().ok();
-    let mut agent = FakeAgent::new(&fx.fleet);
-    let mut pilot = autopilot(&fx, Budget::default());
-    let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
-    let steps: Vec<_> = pilot.state().steps.iter().map(|s| s.step.clone()).collect();
-    assert_eq!(&steps[..4], ["guidance", "verification", "evaluate", "advance"], "{outcome:?} {steps:?}");
-    let events = fx
-        .fleet
-        .read(|conn| tod_store::phase::PhaseRepo::new(conn).list_for_node(fx.node))
-        .unwrap();
-    assert!(
-        events.iter().any(|e| e.state == tod_store::phase::VERIFYING
-            && e.kind == tod_store::phase::PHASE_CERTIFY
-            && e.certifier == tod_store::phase::CERTIFIER_INDEPENDENT),
-        "the evaluator certified verification's evidence"
-    );
-    assert_ne!(lifecycle::current_state(&fx.fleet, fx.node).unwrap(), "verifying", "{steps:?}");
-}
-
 /// A pull request that changes as the agent takes turns: it opens with an
 /// unanswered review thread; once the agent has taken a turn the thread is
 /// answered and the head is new, and the review bot has not looked at it
@@ -1772,7 +1760,11 @@ fn pr_certifies_the_draft_in_every_stay_even_when_the_pull_request_exists() {
 
 /// Configure `phase`'s skills on the fixture's node from the text a user enters.
 fn set_phase_skills(fx: &Fixture, phase: &str, text: &str) {
-    let list = tod_store::lifecycle_config::parse_list(text).unwrap();
+    set_skills(fx, &[(phase, text)]);
+}
+
+/// [`set_phase_skills`] for several phases at once.
+fn set_skills(fx: &Fixture, phases: &[(&str, &str)]) {
     fx.fleet
         .enqueue_outline(OutlineMutation::EnableCapabilities {
             node_id: fx.node,
@@ -1783,7 +1775,10 @@ fn set_phase_skills(fx: &Fixture, phase: &str, text: &str) {
     fx.fleet
         .enqueue_outline(OutlineMutation::SetNodeLifecycleConfig {
             node_id: fx.node,
-            skills: [(phase.to_string(), list)].into(),
+            skills: phases
+                .iter()
+                .map(|(phase, text)| (phase.to_string(), tod_store::lifecycle_config::parse_list(text).unwrap()))
+                .collect(),
         })
         .unwrap();
     fx.fleet.writer().flush().unwrap();
@@ -1813,22 +1808,31 @@ fn openings(fx: &Fixture, kind: ProtocolKind) -> Vec<(usize, String)> {
 }
 
 #[test]
-fn a_later_group_of_skills_runs_in_a_session_of_its_own_with_only_its_skills() {
+fn later_skill_groups_run_in_their_own_sessions_and_a_leading_semicolon_empties_the_first() {
     let fx = setup();
     retire_outside_criteria(&fx);
-    // `simplify` for the implementing agent's own session, `code-review` apart.
-    set_phase_skills(&fx, "implement", "simplify; code-review");
+    // `simplify` for the implementing agent's own session, `code-review` apart;
+    // for verification a leading semicolon keeps every skill out of its own
+    // session.
+    set_skills(&fx, &[("implement", "simplify; code-review"), ("verify", "; code-review")]);
     let mut agent = FakeAgent::new(&fx.fleet);
     let mut pilot = autopilot(&fx, Budget::default());
     let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
-    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(outcome, Outcome::Done, "both phases");
     let steps: Vec<_> = pilot.state().steps.iter().map(|s| s.step.clone()).collect();
-    assert!(steps.iter().any(|s| s == "implementation (skills group 2)"), "{steps:?}");
+    assert!(steps.iter().any(|s| s == "implementation (skills group 2)"), "later group: {steps:?}");
 
+    // A later group: its own session, with only its skills.
     let sessions = openings(&fx, ProtocolKind::Implementation);
-    assert_eq!(sessions.iter().map(|(g, _)| *g).collect::<Vec<_>>(), [0, 1], "{sessions:#?}");
-    assert!(sessions[0].1.contains("simplify") && !sessions[0].1.contains("code-review"));
-    assert!(sessions[1].1.contains("code-review") && !sessions[1].1.contains("simplify"));
+    assert_eq!(sessions.iter().map(|(g, _)| *g).collect::<Vec<_>>(), [0, 1], "later group: {sessions:#?}");
+    assert!(sessions[0].1.contains("simplify") && !sessions[0].1.contains("code-review"), "later group: own session");
+    assert!(sessions[1].1.contains("code-review") && !sessions[1].1.contains("simplify"), "later group: second session");
+
+    // A leading semicolon: the phase agent's own session gets no skill.
+    let sessions = openings(&fx, ProtocolKind::Verification);
+    assert_eq!(sessions.iter().map(|(g, _)| *g).collect::<Vec<_>>(), [0, 1], "leading semicolon: {sessions:#?}");
+    assert!(!sessions[0].1.contains("code-review"), "leading semicolon: own session");
+    assert!(sessions[1].1.contains("code-review"), "leading semicolon: second session");
 }
 
 #[test]
@@ -1873,20 +1877,6 @@ fn a_phase_with_later_groups_is_evaluated_even_with_independent_evaluation_off()
     let evaluations = openings(&fx, ProtocolKind::Evaluate);
     assert!(!evaluations.is_empty());
     assert!(evaluations.iter().all(|(_, o)| !o.contains("simplify") && !o.contains("code-review")), "{evaluations:#?}");
-}
-
-#[test]
-fn a_leading_semicolon_keeps_every_skill_out_of_the_phase_agents_session() {
-    let fx = setup();
-    retire_outside_criteria(&fx);
-    set_phase_skills(&fx, "implement", "; code-review");
-    let mut agent = FakeAgent::new(&fx.fleet);
-    let mut pilot = autopilot(&fx, Budget::default());
-    assert_eq!(pilot.run(&fx.fleet, &mut agent).unwrap(), Outcome::Done);
-    let sessions = openings(&fx, ProtocolKind::Implementation);
-    assert_eq!(sessions.iter().map(|(g, _)| *g).collect::<Vec<_>>(), [0, 1], "{sessions:#?}");
-    assert!(!sessions[0].1.contains("code-review"));
-    assert!(sessions[1].1.contains("code-review"));
 }
 
 #[test]
@@ -2095,7 +2085,7 @@ fn pr_draft_runs_its_agent_on_every_stay_even_with_a_pull_request_and_no_work() 
 }
 
 #[test]
-fn a_pull_request_waiting_for_a_person_ends_the_run_with_a_timed_wait() {
+fn a_pull_request_waiting_for_a_person_ends_the_run_with_a_timed_wait_naming_who_was_asked() {
     let fx = setup();
     retire_outside_criteria(&fx);
     struct Pending;
@@ -2133,23 +2123,19 @@ fn a_pull_request_waiting_for_a_person_ends_the_run_with_a_timed_wait() {
     let before = chrono::Utc::now().timestamp_millis();
     let outcome = autopilot(&fx, Budget::default()).run(&fx.fleet, &mut agent).unwrap();
     let Outcome::Waiting { due_at_ms, .. } = outcome else {
-        panic!("expected Waiting, got {outcome:?}");
+        panic!("no reviewer: expected Waiting, got {outcome:?}");
     };
-    assert!(due_at_ms > before, "the next look is in the future");
+    assert!(due_at_ms > before, "no reviewer: the next look is in the future");
     // The wait is recorded, so a scheduler (and a webhook) can wake the node.
     let waits = fx
         .fleet
         .read(|conn| tod_store::waits::WaitRepo::new(conn).list_pending_for_node(fx.node))
         .unwrap();
-    assert_eq!(waits.len(), 1, "{waits:?}");
-    assert!(waits[0].match_spec.starts_with("github:pr:"), "{waits:?}");
-    assert_eq!(waits[0].due_at, due_at_ms);
-}
+    assert_eq!(waits.len(), 1, "no reviewer: {waits:?}");
+    assert!(waits[0].match_spec.starts_with("github:pr:"), "no reviewer: {waits:?}");
+    assert_eq!(waits[0].due_at, due_at_ms, "no reviewer");
 
-#[test]
-fn the_wait_for_a_person_records_who_was_asked_to_review() {
-    let fx = setup();
-    retire_outside_criteria(&fx);
+    // Reviewers are asked: the wait is replaced by one that records who.
     struct Asked;
     impl crate::pr_readiness::PrFeed for Asked {
         fn viewer_login(&self) -> Result<String, String> {
@@ -2176,18 +2162,16 @@ fn the_wait_for_a_person_records_who_was_asked_to_review() {
         }
     }
     crate::pr_readiness::set_feed_override(Some(Arc::new(Asked)));
-    lifecycle::set_lifecycle(&fx.fleet, fx.node, "pr").unwrap();
-    let mut agent = FakeAgent::new(&fx.fleet);
     let outcome = autopilot(&fx, Budget::default()).run(&fx.fleet, &mut agent).unwrap();
-    assert!(matches!(outcome, Outcome::Waiting { .. }), "{outcome:?}");
+    assert!(matches!(outcome, Outcome::Waiting { .. }), "reviewers asked: {outcome:?}");
     let waits = fx
         .fleet
         .read(|conn| tod_store::waits::WaitRepo::new(conn).list_pending_for_node(fx.node))
         .unwrap();
-    assert_eq!(waits.len(), 1, "{waits:?}");
-    assert!(waits[0].match_spec.starts_with("github:pr:"), "{waits:?}");
-    assert!(waits[0].match_spec.ends_with(":review:maria,acme/core"), "{waits:?}");
-    assert_eq!(crate::next_actor::WaitKind::from_spec(&waits[0].match_spec), crate::next_actor::WaitKind::HumanReview);
+    assert_eq!(waits.len(), 1, "reviewers asked: {waits:?}");
+    assert!(waits[0].match_spec.starts_with("github:pr:"), "reviewers asked: {waits:?}");
+    assert!(waits[0].match_spec.ends_with(":review:maria,acme/core"), "reviewers asked: {waits:?}");
+    assert_eq!(crate::next_actor::WaitKind::from_spec(&waits[0].match_spec), crate::next_actor::WaitKind::HumanReview, "reviewers asked");
 }
 
 struct SplitPrReadinessFeed {
@@ -2714,7 +2698,7 @@ fn a_pull_request_github_could_not_serve_is_retried_then_fails_visibly() {
 }
 
 #[test]
-fn a_head_with_no_time_is_a_retried_look_never_a_failed_stop() {
+fn a_head_with_no_time_is_a_retried_look_and_a_good_read_ends_the_failure() {
     let fx = bare();
     retire_outside_criteria(&fx);
     // Seen live (ENG-3417, 2026-12): one read gave no head time and the run
@@ -2727,30 +2711,14 @@ fn a_head_with_no_time_is_a_retried_look_never_a_failed_stop() {
     let mut agent = FakeAgent::new(&fx.fleet);
     let outcome = autopilot(&fx, Budget::default()).run(&fx.fleet, &mut agent).unwrap();
     let Outcome::Waiting { what, .. } = &outcome else { panic!("{outcome:?}") };
-    assert!(what.contains("no time for the head commit"), "{what}");
-    assert!(!read_wait(&fx).unwrap().exhausted());
+    assert!(what.contains("no time for the head commit"), "the look that failed: {what}");
+    assert!(!read_wait(&fx).unwrap().exhausted(), "the look that failed is retried");
 
     crate::pr_readiness::set_feed_override(Some(Arc::new(FinishedGithub)));
     let outcome = autopilot(&fx, Budget::default()).run(&fx.fleet, &mut agent).unwrap();
-    assert_eq!(outcome, Outcome::Done, "{outcome:?}");
-}
-
-#[test]
-fn a_look_that_reads_github_again_ends_the_recorded_failure() {
-    let fx = bare();
-    retire_outside_criteria(&fx);
-    let github = FailingGithub::new("GitHub is unavailable (HTTP 503)");
-    crate::pr_readiness::set_feed_override(Some(github.clone()));
-    linked_to_pr(&fx, "approved");
-    let mut agent = FakeAgent::new(&fx.fleet);
-    let outcome = autopilot(&fx, Budget::default()).run(&fx.fleet, &mut agent).unwrap();
-    assert!(matches!(outcome, Outcome::Waiting { .. }), "{outcome:?}");
-    assert!(read_wait(&fx).is_some());
-
-    crate::pr_readiness::set_feed_override(Some(Arc::new(FinishedGithub)));
-    let outcome = autopilot(&fx, Budget::default()).run(&fx.fleet, &mut agent).unwrap();
-    assert_eq!(outcome, Outcome::Done, "{outcome:?}");
-    assert!(read_wait(&fx).is_none(), "{:?}", pending_specs(&fx));
+    assert_eq!(outcome, Outcome::Done, "the next good read: {outcome:?}");
+    // A look that reads GitHub again ends the recorded failure.
+    assert!(read_wait(&fx).is_none(), "the next good read ends the failure: {:?}", pending_specs(&fx));
 }
 
 #[test]
@@ -2853,8 +2821,33 @@ fn check_now_records_where_each_pull_request_stands_with_no_run() {
     assert!(pending_specs(&fx).is_empty());
 }
 
+/// Check now (and the wake gate's look) on a draft pull request, one scenario
+/// after another on one node. Each sets its own GitHub and starts with nothing
+/// waited for.
 #[test]
-fn a_pr_draft_wake_leaves_running_checks_to_the_babysitter() {
+fn check_now_in_pr_draft_waits_only_for_what_a_person_owes_and_hands_the_agent_its_work() {
+    let fx = bare();
+    retire_outside_criteria(&fx);
+    linked_to_prs(&fx, "pr_draft", &["https://github.com/acme/app/pull/42"]);
+    let fresh = |step: &str| {
+        assert!(pending_specs(&fx).is_empty(), "{step}: starts with nothing waited for: {:?}", pending_specs(&fx));
+        assert_eq!(lifecycle::current_state(&fx.fleet, fx.node).unwrap(), "pr_draft", "{step}: starts in pr_draft");
+    };
+    fresh("running checks");
+    wake_leaves_running_checks(&fx);
+    fresh("changes requested");
+    changes_requested_goes_to_the_agent(&fx);
+    fresh("bot reviewer");
+    bot_reviewer_and_leftover_wait(&fx);
+    fresh("ready and reviewed");
+    waits_for_ready_and_reviewed(&fx);
+    fresh("behind or conflicting");
+    behind_or_conflicting_draft(&fx);
+    fresh("missed event");
+    missed_ready_event_is_reconciled(&fx);
+}
+
+fn wake_leaves_running_checks(fx: &Fixture) {
     use tod_store::github::{PrSnapshot, PrStatus};
     struct Feed(PrSnapshot);
     impl crate::pr_readiness::PrFeed for Feed {
@@ -2865,8 +2858,6 @@ fn a_pr_draft_wake_leaves_running_checks_to_the_babysitter() {
             Ok(self.0.clone())
         }
     }
-    let fx = bare();
-    retire_outside_criteria(&fx);
     let status = PrStatus {
         mergeable: Some(true),
         mergeable_state: Some("blocked".into()),
@@ -2897,262 +2888,16 @@ fn a_pr_draft_wake_leaves_running_checks_to_the_babysitter() {
         comments: vec![],
         reviews: vec![],
     }))));
-    linked_to_prs(&fx, "pr_draft", &["https://github.com/acme/app/pull/42"]);
 
     // Not a wait for a person: the run's own poll of the checks comes first,
     // so the orchestrator's gate wakes the node instead of moving the wake
     // hours out.
     let found = super::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
-    assert_eq!(found, super::GithubCheck::NothingToWaitOn);
-    assert!(pending_specs(&fx).is_empty());
+    assert_eq!(found, super::GithubCheck::NothingToWaitOn, "running checks");
+    assert!(pending_specs(&fx).is_empty(), "running checks");
 }
 
-#[test]
-fn check_now_in_pr_draft_waits_for_the_draft_to_be_ready_and_reviewed() {
-    use tod_store::github::{PrReview, PrSnapshot, PrStatus};
-    struct Feed(std::sync::Mutex<PrSnapshot>);
-    impl crate::pr_readiness::PrFeed for Feed {
-        fn viewer_login(&self) -> Result<String, String> {
-            Ok("tod-test-user".to_string())
-        }
-        fn snapshot(&self, _: &tod_store::github::NodePr) -> Result<PrSnapshot, String> {
-            Ok(self.0.lock().unwrap().clone())
-        }
-    }
-    let fx = bare();
-    retire_outside_criteria(&fx);
-    let status = PrStatus {
-        mergeable: Some(true),
-        mergeable_state: Some("blocked".into()),
-        behind_by: Some(0),
-        merged: false,
-        checks: None,
-        failing_checks: Vec::new(),
-        failing_signatures: Vec::new(),
-        signature_notes: Vec::new(),
-        failing_evidence: Vec::new(),
-        base_failures: Vec::new(),
-        base_notes: Vec::new(),
-        infra_failures: Vec::new(),
-        failed_jobs: Vec::new(),
-        checks_running: false,
-        check_results: Vec::new(),
-        head_sha: None,
-        head_committed_at: None,
-        draft: true,
-        open: true,
-        reviewers: Vec::new(),
-        base_ref: None,
-        body: None,
-    };
-    let feed = Arc::new(Feed(std::sync::Mutex::new(PrSnapshot {
-        status,
-        threads: vec![],
-        comments: vec![],
-        reviews: vec![],
-    })));
-    crate::pr_readiness::set_feed_override(Some(feed.clone()));
-    linked_to_prs(&fx, "pr_draft", &["https://github.com/acme/app/pull/42"]);
-
-    let found = super::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
-    let super::GithubCheck::Waiting { what, .. } = found else { panic!("expected Waiting, got {found:?}") };
-    assert!(what.contains("marked ready for review"), "{what}");
-    assert_eq!(pending_specs(&fx), ["github:pr:42:ready_for_review"]);
-
-    feed.0.lock().unwrap().status.draft = false;
-    let found = super::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
-    let super::GithubCheck::Waiting { what, .. } = found else { panic!("expected Waiting, got {found:?}") };
-    assert!(what.contains("reviewer"), "{what}");
-    assert_eq!(pending_specs(&fx), ["github:pr:42:review_requested"]);
-
-    feed.0.lock().unwrap().reviews.push(PrReview {
-        id: None,
-        author_kind: None,
-        author: Some("alice".into()),
-        submitted_at: "2026-01-01T10:00:00Z".into(),
-        state: "COMMENTED".into(),
-            body: String::new(),
-    });
-    assert_eq!(super::check_now(&fx.fleet, fx.node, &fx.root).unwrap(), super::GithubCheck::Clear);
-    assert!(pending_specs(&fx).is_empty());
-}
-
-/// Gap 197 (ENG-3418): a run waited on `github:pr:N:ready_for_review`, the
-/// webhook was missed and the wait row expired, and the node sat in `pr_draft`
-/// for weeks after its pull request left draft. A wait registered after the
-/// pull request left draft is never waited on, and a run row that waits with no
-/// wait under it is found and reconciled against GitHub as it is now.
-#[test]
-fn a_missed_ready_for_review_event_is_found_and_reconciled_against_github() {
-    use tod_store::github::{PrReview, PrSnapshot, PrStatus};
-    struct Feed(std::sync::Mutex<PrSnapshot>);
-    impl crate::pr_readiness::PrFeed for Feed {
-        fn viewer_login(&self) -> Result<String, String> {
-            Ok("tod-test-user".to_string())
-        }
-        fn snapshot(&self, _: &tod_store::github::NodePr) -> Result<PrSnapshot, String> {
-            Ok(self.0.lock().unwrap().clone())
-        }
-    }
-    let fx = bare();
-    retire_outside_criteria(&fx);
-    let status = PrStatus {
-        mergeable: Some(true),
-        mergeable_state: Some("draft".into()),
-        behind_by: Some(0),
-        draft: true,
-        open: true,
-        ..Default::default()
-    };
-    let feed = Arc::new(Feed(std::sync::Mutex::new(PrSnapshot { status, threads: vec![], comments: vec![], reviews: vec![] })));
-    crate::pr_readiness::set_feed_override(Some(feed.clone()));
-    linked_to_prs(&fx, "pr_draft", &["https://github.com/acme/app/pull/42"]);
-
-    // The run waits for the draft to be marked ready, a wait row under it.
-    let found = super::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
-    assert!(matches!(found, super::GithubCheck::Waiting { .. }), "{found:?}");
-    let long_ago = state::now_ms() - 3 * 60 * 60 * 1000;
-    {
-        let conn = rusqlite::Connection::open(fx.fleet.paths().db()).unwrap();
-        tod_store::run_state::set(
-            &conn,
-            fx.node,
-            &crate::run_state::waiting_outside("event github:pr:42:ready_for_review"),
-            "supervisor",
-            long_ago,
-        )
-        .unwrap();
-    }
-    fx.fleet.reload_if_stale().ok();
-    let unserved = || crate::run_state::unserved_github_waits(&fx.fleet, state::now_ms()).unwrap();
-    assert!(unserved().is_empty(), "a wait row is under the run");
-
-    // The webhook is missed and the wait row is gone: the run waits on nothing.
-    for wait in fx.fleet.read(|conn| tod_store::waits::WaitRepo::new(conn).list_pending_for_node(fx.node)).unwrap() {
-        fx.fleet
-            .interview("test", tod_store::interview::InterviewCommand::SetWaitState { wait_id: wait.id, state: "expired".into() })
-            .unwrap();
-    }
-    assert_eq!(unserved().iter().map(|(n, _)| *n).collect::<Vec<_>>(), vec![fx.node]);
-
-    // Held by a prerequisite, it waits on that and not on GitHub.
-    {
-        let conn = rusqlite::Connection::open(fx.fleet.paths().db()).unwrap();
-        let blocker = uuid::Uuid::new_v4();
-        tod_store::outline::repos::NodeRepo::new(&conn).create_with_id(blocker, "blocker", "blocker").unwrap();
-        conn.execute(
-            "INSERT INTO node_lifecycle (node_id, state, updated_at) VALUES (?1, 'active', 7)",
-            rusqlite::params![tod_store::outline::uuid_blob::uuid_to_blob(blocker)],
-        )
-        .unwrap();
-        tod_store::node_blocks::block(&conn, "user", fx.node, blocker, "ships first").unwrap();
-        assert!(unserved().is_empty(), "the prerequisite owns the wait");
-        conn.execute("UPDATE node_lifecycle SET state = 'released' WHERE node_id = ?1", rusqlite::params![tod_store::outline::uuid_blob::uuid_to_blob(blocker)])
-            .unwrap();
-    }
-    assert_eq!(unserved().len(), 1, "the prerequisite shipped");
-
-    // Still a draft: the look records the wait again, and the run is served.
-    let found = super::reconcile_unserved(&fx.fleet, fx.node, &fx.root).unwrap();
-    assert!(matches!(found, super::Reconciled::StillWaiting { .. }), "{found:?}");
-    assert_eq!(pending_specs(&fx), ["github:pr:42:ready_for_review"]);
-    assert!(unserved().is_empty());
-
-    // The pull request left draft while the wait row was gone: the poll sees it.
-    for wait in fx.fleet.read(|conn| tod_store::waits::WaitRepo::new(conn).list_pending_for_node(fx.node)).unwrap() {
-        fx.fleet
-            .interview("test", tod_store::interview::InterviewCommand::SetWaitState { wait_id: wait.id, state: "expired".into() })
-            .unwrap();
-    }
-    {
-        let mut snap = feed.0.lock().unwrap();
-        snap.status.draft = false;
-        snap.status.mergeable_state = Some("blocked".into());
-        snap.reviews.push(PrReview {
-            id: None,
-            author_kind: None,
-            author: Some("alice".into()),
-            submitted_at: "2026-01-01T10:00:00Z".into(),
-            state: "COMMENTED".into(),
-            body: String::new(),
-        });
-    }
-    let found = super::reconcile_unserved(&fx.fleet, fx.node, &fx.root).unwrap();
-    assert!(matches!(found, super::Reconciled::GoOn { .. }), "{found:?}");
-    assert!(pending_specs(&fx).is_empty(), "nothing is waited for once the condition holds");
-    crate::pr_readiness::set_feed_override(None);
-}
-
-/// A draft waiting for a person to mark it ready, then main moves: being
-/// behind alone changes nothing (no sandbox is woken for it); a conflict is
-/// work for the agent and cancels the wait, instead of waiting on. GitHub reports a draft's
-/// `mergeable_state` as `draft`, so a conflict shows only in `mergeable`.
-#[test]
-fn a_draft_waiting_to_be_marked_ready_gets_work_when_it_falls_behind_or_conflicts() {
-    use tod_store::github::{PrSnapshot, PrStatus};
-    struct Feed(std::sync::Mutex<PrSnapshot>);
-    impl crate::pr_readiness::PrFeed for Feed {
-        fn viewer_login(&self) -> Result<String, String> {
-            Ok("tod-test-user".to_string())
-        }
-        fn snapshot(&self, _: &tod_store::github::NodePr) -> Result<PrSnapshot, String> {
-            Ok(self.0.lock().unwrap().clone())
-        }
-    }
-    let fx = bare();
-    retire_outside_criteria(&fx);
-    let status = PrStatus {
-        mergeable: Some(true),
-        mergeable_state: Some("draft".into()),
-        behind_by: Some(0),
-        draft: true,
-        open: true,
-        ..Default::default()
-    };
-    let feed = Arc::new(Feed(std::sync::Mutex::new(PrSnapshot {
-        status,
-        threads: vec![],
-        comments: vec![],
-        reviews: vec![],
-    })));
-    crate::pr_readiness::set_feed_override(Some(feed.clone()));
-    linked_to_prs(&fx, "pr_draft", &["https://github.com/acme/app/pull/42"]);
-
-    let found = super::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
-    assert!(matches!(found, super::GithubCheck::Waiting { .. }), "{found:?}");
-    assert_eq!(pending_specs(&fx), ["github:pr:42:ready_for_review"]);
-
-    // Main moved: behind. Only housekeeping: the wait stands and no sandbox
-    // is woken for it (the base is merged in when something else wakes it).
-    feed.0.lock().unwrap().status.behind_by = Some(4);
-    let found = super::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
-    assert!(matches!(found, super::GithubCheck::Waiting { .. }), "{found:?}");
-    assert_eq!(pending_specs(&fx), ["github:pr:42:ready_for_review"]);
-    feed.0.lock().unwrap().status.behind_by = Some(0);
-
-    // Conflicting on a draft: `mergeable` is false, the state still `draft`.
-    {
-        let mut snap = feed.0.lock().unwrap();
-        snap.status.behind_by = Some(0);
-        snap.status.mergeable = Some(false);
-    }
-    let found = super::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
-    let super::GithubCheck::Feedback { what } = found else { panic!("expected Feedback, got {found:?}") };
-    assert!(what.contains("conflicts with its base"), "{what}");
-
-    // GitHub still computing it (`mergeable` null): not clean, not a
-    // conflict, and not a wait for a person; the run's own poll looks again.
-    {
-        let mut snap = feed.0.lock().unwrap();
-        snap.status.mergeable = None;
-        snap.status.mergeable_state = None;
-    }
-    let found = super::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
-    assert_eq!(found, super::GithubCheck::NothingToWaitOn);
-}
-
-#[test]
-fn check_now_in_pr_draft_sends_new_changes_requested_to_the_agent_even_on_a_draft() {
+fn changes_requested_goes_to_the_agent(fx: &Fixture) {
     use tod_store::github::{PrReview, PrSnapshot, PrStatus};
     struct Feed(PrSnapshot);
     impl crate::pr_readiness::PrFeed for Feed {
@@ -3163,8 +2908,6 @@ fn check_now_in_pr_draft_sends_new_changes_requested_to_the_agent_even_on_a_draf
             Ok(self.0.clone())
         }
     }
-    let fx = bare();
-    retire_outside_criteria(&fx);
     let status = PrStatus {
         mergeable: Some(true),
         mergeable_state: Some("blocked".into()),
@@ -3202,16 +2945,14 @@ fn check_now_in_pr_draft_sends_new_changes_requested_to_the_agent_even_on_a_draf
             body: String::new(),
         }],
     }))));
-    linked_to_prs(&fx, "pr_draft", &["https://github.com/acme/app/pull/42"]);
 
     let found = super::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
-    let super::GithubCheck::Feedback { what } = found else { panic!("expected Feedback, got {found:?}") };
-    assert!(what.contains("changes requested"), "{what}");
-    assert!(pending_specs(&fx).is_empty(), "the agent goes on, so nothing is waited for");
+    let super::GithubCheck::Feedback { what } = found else { panic!("changes requested: expected Feedback, got {found:?}") };
+    assert!(what.contains("changes requested"), "changes requested: {what}");
+    assert!(pending_specs(&fx).is_empty(), "changes requested: the agent goes on, so nothing is waited for");
 }
 
-#[test]
-fn check_now_in_pr_draft_clears_a_leftover_review_wait_and_ignores_a_bot_reviewer() {
+fn bot_reviewer_and_leftover_wait(fx: &Fixture) {
     use tod_store::github::{PrSnapshot, PrStatus};
     struct Feed(PrSnapshot);
     impl crate::pr_readiness::PrFeed for Feed {
@@ -3222,8 +2963,6 @@ fn check_now_in_pr_draft_clears_a_leftover_review_wait_and_ignores_a_bot_reviewe
             Ok(self.0.clone())
         }
     }
-    let fx = bare();
-    retire_outside_criteria(&fx);
     let status = |reviewers: &[&str]| PrStatus {
         mergeable: Some(true),
         mergeable_state: Some("blocked".into()),
@@ -3251,12 +2990,11 @@ fn check_now_in_pr_draft_clears_a_leftover_review_wait_and_ignores_a_bot_reviewe
     let snapshot = |reviewers: &[&str]| {
         Arc::new(Feed(PrSnapshot { status: status(reviewers), threads: vec![], comments: vec![], reviews: vec![] }))
     };
-    linked_to_prs(&fx, "pr_draft", &["https://github.com/acme/app/pull/42"]);
 
     // Only a bot is asked: no reviewer yet.
     crate::pr_readiness::set_feed_override(Some(snapshot(&["greptile-apps[bot]"])));
     let found = super::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
-    assert!(matches!(found, super::GithubCheck::Waiting { .. }), "{found:?}");
+    assert!(matches!(found, super::GithubCheck::Waiting { .. }), "bot reviewer: {found:?}");
 
     // A wait from the review babysitter is still open when a person is put on it.
     fx.fleet
@@ -3269,9 +3007,242 @@ fn check_now_in_pr_draft_clears_a_leftover_review_wait_and_ignores_a_bot_reviewe
         )
         .unwrap();
     crate::pr_readiness::set_feed_override(Some(snapshot(&["alice"])));
-    assert_eq!(super::check_now(&fx.fleet, fx.node, &fx.root).unwrap(), super::GithubCheck::Clear);
-    assert!(pending_specs(&fx).is_empty(), "{:?}", pending_specs(&fx));
+    assert_eq!(super::check_now(&fx.fleet, fx.node, &fx.root).unwrap(), super::GithubCheck::Clear, "bot reviewer");
+    assert!(pending_specs(&fx).is_empty(), "bot reviewer: {:?}", pending_specs(&fx));
 }
+
+fn waits_for_ready_and_reviewed(fx: &Fixture) {
+    use tod_store::github::{PrReview, PrSnapshot, PrStatus};
+    struct Feed(std::sync::Mutex<PrSnapshot>);
+    impl crate::pr_readiness::PrFeed for Feed {
+        fn viewer_login(&self) -> Result<String, String> {
+            Ok("tod-test-user".to_string())
+        }
+        fn snapshot(&self, _: &tod_store::github::NodePr) -> Result<PrSnapshot, String> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+    }
+    let status = PrStatus {
+        mergeable: Some(true),
+        mergeable_state: Some("blocked".into()),
+        behind_by: Some(0),
+        merged: false,
+        checks: None,
+        failing_checks: Vec::new(),
+        failing_signatures: Vec::new(),
+        signature_notes: Vec::new(),
+        failing_evidence: Vec::new(),
+        base_failures: Vec::new(),
+        base_notes: Vec::new(),
+        infra_failures: Vec::new(),
+        failed_jobs: Vec::new(),
+        checks_running: false,
+        check_results: Vec::new(),
+        head_sha: None,
+        head_committed_at: None,
+        draft: true,
+        open: true,
+        reviewers: Vec::new(),
+        base_ref: None,
+        body: None,
+    };
+    let feed = Arc::new(Feed(std::sync::Mutex::new(PrSnapshot {
+        status,
+        threads: vec![],
+        comments: vec![],
+        reviews: vec![],
+    })));
+    crate::pr_readiness::set_feed_override(Some(feed.clone()));
+
+    let found = super::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
+    let super::GithubCheck::Waiting { what, .. } = found else { panic!("ready and reviewed: expected Waiting, got {found:?}") };
+    assert!(what.contains("marked ready for review"), "ready and reviewed: {what}");
+    assert_eq!(pending_specs(&fx), ["github:pr:42:ready_for_review"], "ready and reviewed");
+
+    feed.0.lock().unwrap().status.draft = false;
+    let found = super::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
+    let super::GithubCheck::Waiting { what, .. } = found else { panic!("ready and reviewed: expected Waiting, got {found:?}") };
+    assert!(what.contains("reviewer"), "ready and reviewed: {what}");
+    assert_eq!(pending_specs(&fx), ["github:pr:42:review_requested"], "ready and reviewed");
+
+    feed.0.lock().unwrap().reviews.push(PrReview {
+        id: None,
+        author_kind: None,
+        author: Some("alice".into()),
+        submitted_at: "2026-01-01T10:00:00Z".into(),
+        state: "COMMENTED".into(),
+            body: String::new(),
+    });
+    assert_eq!(super::check_now(&fx.fleet, fx.node, &fx.root).unwrap(), super::GithubCheck::Clear, "ready and reviewed");
+    assert!(pending_specs(&fx).is_empty(), "ready and reviewed");
+}
+
+/// A draft waiting for a person to mark it ready, then main moves: being
+/// behind alone changes nothing (no sandbox is woken for it); a conflict is
+/// work for the agent and cancels the wait, instead of waiting on. GitHub reports a draft's
+/// `mergeable_state` as `draft`, so a conflict shows only in `mergeable`.
+fn behind_or_conflicting_draft(fx: &Fixture) {
+    use tod_store::github::{PrSnapshot, PrStatus};
+    struct Feed(std::sync::Mutex<PrSnapshot>);
+    impl crate::pr_readiness::PrFeed for Feed {
+        fn viewer_login(&self) -> Result<String, String> {
+            Ok("tod-test-user".to_string())
+        }
+        fn snapshot(&self, _: &tod_store::github::NodePr) -> Result<PrSnapshot, String> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+    }
+    let status = PrStatus {
+        mergeable: Some(true),
+        mergeable_state: Some("draft".into()),
+        behind_by: Some(0),
+        draft: true,
+        open: true,
+        ..Default::default()
+    };
+    let feed = Arc::new(Feed(std::sync::Mutex::new(PrSnapshot {
+        status,
+        threads: vec![],
+        comments: vec![],
+        reviews: vec![],
+    })));
+    crate::pr_readiness::set_feed_override(Some(feed.clone()));
+
+    let found = super::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
+    assert!(matches!(found, super::GithubCheck::Waiting { .. }), "behind or conflicting: {found:?}");
+    assert_eq!(pending_specs(&fx), ["github:pr:42:ready_for_review"], "behind or conflicting");
+
+    // Main moved: behind. Only housekeeping: the wait stands and no sandbox
+    // is woken for it (the base is merged in when something else wakes it).
+    feed.0.lock().unwrap().status.behind_by = Some(4);
+    let found = super::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
+    assert!(matches!(found, super::GithubCheck::Waiting { .. }), "behind or conflicting: {found:?}");
+    assert_eq!(pending_specs(&fx), ["github:pr:42:ready_for_review"], "behind or conflicting");
+    feed.0.lock().unwrap().status.behind_by = Some(0);
+
+    // Conflicting on a draft: `mergeable` is false, the state still `draft`.
+    {
+        let mut snap = feed.0.lock().unwrap();
+        snap.status.behind_by = Some(0);
+        snap.status.mergeable = Some(false);
+    }
+    let found = super::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
+    let super::GithubCheck::Feedback { what } = found else { panic!("behind or conflicting: expected Feedback, got {found:?}") };
+    assert!(what.contains("conflicts with its base"), "behind or conflicting: {what}");
+
+    // GitHub still computing it (`mergeable` null): not clean, not a
+    // conflict, and not a wait for a person; the run's own poll looks again.
+    {
+        let mut snap = feed.0.lock().unwrap();
+        snap.status.mergeable = None;
+        snap.status.mergeable_state = None;
+    }
+    let found = super::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
+    assert_eq!(found, super::GithubCheck::NothingToWaitOn, "behind or conflicting");
+}
+
+/// Gap 197 (ENG-3418): a run waited on `github:pr:N:ready_for_review`, the
+/// webhook was missed and the wait row expired, and the node sat in `pr_draft`
+/// for weeks after its pull request left draft. A wait registered after the
+/// pull request left draft is never waited on, and a run row that waits with no
+/// wait under it is found and reconciled against GitHub as it is now.
+fn missed_ready_event_is_reconciled(fx: &Fixture) {
+    use tod_store::github::{PrReview, PrSnapshot, PrStatus};
+    struct Feed(std::sync::Mutex<PrSnapshot>);
+    impl crate::pr_readiness::PrFeed for Feed {
+        fn viewer_login(&self) -> Result<String, String> {
+            Ok("tod-test-user".to_string())
+        }
+        fn snapshot(&self, _: &tod_store::github::NodePr) -> Result<PrSnapshot, String> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+    }
+    let status = PrStatus {
+        mergeable: Some(true),
+        mergeable_state: Some("draft".into()),
+        behind_by: Some(0),
+        draft: true,
+        open: true,
+        ..Default::default()
+    };
+    let feed = Arc::new(Feed(std::sync::Mutex::new(PrSnapshot { status, threads: vec![], comments: vec![], reviews: vec![] })));
+    crate::pr_readiness::set_feed_override(Some(feed.clone()));
+
+    // The run waits for the draft to be marked ready, a wait row under it.
+    let found = super::check_now(&fx.fleet, fx.node, &fx.root).unwrap();
+    assert!(matches!(found, super::GithubCheck::Waiting { .. }), "missed event: {found:?}");
+    let long_ago = state::now_ms() - 3 * 60 * 60 * 1000;
+    {
+        let conn = rusqlite::Connection::open(fx.fleet.paths().db()).unwrap();
+        tod_store::run_state::set(
+            &conn,
+            fx.node,
+            &crate::run_state::waiting_outside("event github:pr:42:ready_for_review"),
+            "supervisor",
+            long_ago,
+        )
+        .unwrap();
+    }
+    fx.fleet.reload_if_stale().ok();
+    let unserved = || crate::run_state::unserved_github_waits(&fx.fleet, state::now_ms()).unwrap();
+    assert!(unserved().is_empty(), "missed event: a wait row is under the run");
+
+    // The webhook is missed and the wait row is gone: the run waits on nothing.
+    for wait in fx.fleet.read(|conn| tod_store::waits::WaitRepo::new(conn).list_pending_for_node(fx.node)).unwrap() {
+        fx.fleet
+            .interview("test", tod_store::interview::InterviewCommand::SetWaitState { wait_id: wait.id, state: "expired".into() })
+            .unwrap();
+    }
+    assert_eq!(unserved().iter().map(|(n, _)| *n).collect::<Vec<_>>(), vec![fx.node], "missed event");
+
+    // Held by a prerequisite, it waits on that and not on GitHub.
+    {
+        let conn = rusqlite::Connection::open(fx.fleet.paths().db()).unwrap();
+        let blocker = uuid::Uuid::new_v4();
+        tod_store::outline::repos::NodeRepo::new(&conn).create_with_id(blocker, "blocker", "blocker").unwrap();
+        conn.execute(
+            "INSERT INTO node_lifecycle (node_id, state, updated_at) VALUES (?1, 'active', 7)",
+            rusqlite::params![tod_store::outline::uuid_blob::uuid_to_blob(blocker)],
+        )
+        .unwrap();
+        tod_store::node_blocks::block(&conn, "user", fx.node, blocker, "ships first").unwrap();
+        assert!(unserved().is_empty(), "missed event: the prerequisite owns the wait");
+        conn.execute("UPDATE node_lifecycle SET state = 'released' WHERE node_id = ?1", rusqlite::params![tod_store::outline::uuid_blob::uuid_to_blob(blocker)])
+            .unwrap();
+    }
+    assert_eq!(unserved().len(), 1, "missed event: the prerequisite shipped");
+
+    // Still a draft: the look records the wait again, and the run is served.
+    let found = super::reconcile_unserved(&fx.fleet, fx.node, &fx.root).unwrap();
+    assert!(matches!(found, super::Reconciled::StillWaiting { .. }), "missed event: {found:?}");
+    assert_eq!(pending_specs(&fx), ["github:pr:42:ready_for_review"], "missed event");
+    assert!(unserved().is_empty(), "missed event");
+
+    // The pull request left draft while the wait row was gone: the poll sees it.
+    for wait in fx.fleet.read(|conn| tod_store::waits::WaitRepo::new(conn).list_pending_for_node(fx.node)).unwrap() {
+        fx.fleet
+            .interview("test", tod_store::interview::InterviewCommand::SetWaitState { wait_id: wait.id, state: "expired".into() })
+            .unwrap();
+    }
+    {
+        let mut snap = feed.0.lock().unwrap();
+        snap.status.draft = false;
+        snap.status.mergeable_state = Some("blocked".into());
+        snap.reviews.push(PrReview {
+            id: None,
+            author_kind: None,
+            author: Some("alice".into()),
+            submitted_at: "2026-01-01T10:00:00Z".into(),
+            state: "COMMENTED".into(),
+            body: String::new(),
+        });
+    }
+    let found = super::reconcile_unserved(&fx.fleet, fx.node, &fx.root).unwrap();
+    assert!(matches!(found, super::Reconciled::GoOn { .. }), "missed event: {found:?}");
+    assert!(pending_specs(&fx).is_empty(), "missed event: nothing is waited for once the condition holds");
+    crate::pr_readiness::set_feed_override(None);
+}
+
 
 #[test]
 fn a_wait_an_agent_wrote_with_spaces_is_cleared_like_the_colon_form() {
@@ -3402,34 +3373,23 @@ fn the_real_loop_stops_a_verify_fix_ping_pong_on_the_same_obligation() {
 }
 
 #[test]
-fn the_real_loop_never_stops_a_run_whose_failures_keep_changing() {
-    // A, then B, then A again (it was fixed in between), then B, then green.
+fn the_real_loop_never_stops_a_run_whose_failures_keep_changing_or_went_green_between_returns() {
+    // A twice (below the limit), then B (A went green in between, so its
+    // count starts again), then A again, then B, then green.
     let (fx, agent, pilot, outcome) = verify_run(
         1,
         Arc::new(|round, due| match round {
-            1 | 3 => vec![due[0]],
-            2 | 4 => vec![due[1]],
+            1 | 2 | 4 => vec![due[0]],
+            3 | 5 => vec![due[1]],
             _ => vec![],
         }),
         Budget::default(),
     );
     let steps: Vec<_> = pilot.state().steps.iter().map(|s| s.step.clone()).collect();
     assert_eq!(outcome, Outcome::Done, "{steps:?}");
-    assert_eq!(agent.verify_rounds.load(std::sync::atomic::Ordering::SeqCst), 5);
-    assert_eq!(pilot.state().loops.fix_cycles, 4);
+    assert_eq!(agent.verify_rounds.load(std::sync::atomic::Ordering::SeqCst), 6);
+    assert_eq!(pilot.state().loops.fix_cycles, 5);
     assert_eq!(lifecycle::current_state(&fx.fleet, fx.node).unwrap(), "done");
-}
-
-#[test]
-fn the_real_loop_does_not_stop_an_obligation_that_went_green_between_returns() {
-    // Fails twice (below the limit), is fixed, and passes.
-    let (_fx, _agent, pilot, outcome) = verify_run(
-        0,
-        Arc::new(|round, due| if round <= CYCLE_LIMIT as usize - 1 { due.to_vec() } else { vec![] }),
-        Budget::default(),
-    );
-    assert_eq!(outcome, Outcome::Done, "{:?}", pilot.state().steps);
-    assert_eq!(pilot.state().loops.fix_cycles, CYCLE_LIMIT - 1);
 }
 
 #[test]
@@ -3841,68 +3801,70 @@ fn own_review_comparison_fixture(error: &'static str) -> (Fixture, Arc<OwnReview
 }
 
 #[test]
-fn local_review_comparison_retries_without_resetting_attempts_on_snapshot_success() {
+fn an_uncomparable_review_is_retried_or_stops_and_never_takes_an_agent_turn() {
     let (fx, feed) = own_review_comparison_fixture(REVIEW_COMPARE_UNAVAILABLE);
+    // An API wake records each failed comparison and retries, with no agent.
+    let root = &config(&fx).data_root;
+    for attempt in 1..=2 {
+        let found = check_github_as(&fx.fleet, fx.node, root, "pr_draft", GithubLook::Act).unwrap();
+        let GithubCheck::Unreadable(why) = found else { panic!("api wake: {found:?}") };
+        assert!(why.contains("comparing tod's review of old-head"), "api wake: {why}");
+        let next = look_failed_next_look(&fx.fleet, fx.node, false, &why, state::now_ms()).unwrap();
+        let wait = read_wait(&fx).expect("api wake: comparison failure is recorded");
+        assert_eq!(wait.attempt, attempt, "api wake");
+        assert_eq!(wait.due_at, next, "api wake");
+    }
+
+    *feed.error.lock().unwrap() = None;
+    let found = check_github_as(&fx.fleet, fx.node, root, "pr_draft", GithubLook::Act).unwrap();
+    assert!(matches!(found, GithubCheck::Waiting { .. }), "api wake: {found:?}");
+    assert!(read_wait(&fx).is_none(), "api wake: the failure is cleared");
+    assert_eq!(openings(&fx, ProtocolKind::Review).len(), 1, "api wake: only the seeded review");
+
+    // A comparison that cannot succeed stops at once.
+    *feed.error.lock().unwrap() = Some(REVIEW_COMPARE_INCOMPLETE);
+    assert!(read_wait(&fx).is_none(), "permanent starts from no recorded failure");
     let mut agent = FakeAgent::new(&fx.fleet);
+    let outcome = autopilot(&fx, Budget::default())
+        .babysit(&fx.fleet, &mut agent, &mut (), true)
+        .unwrap();
+    let Some(Outcome::Stopped { reason }) = outcome else { panic!("permanent: {outcome:?}") };
+    assert!(reason.starts_with(local::FAILED_PREFIX), "permanent: {reason}");
+    assert!(reason.contains(REVIEW_COMPARE_INCOMPLETE), "permanent: {reason}");
+    assert!(read_wait(&fx).expect("permanent: the failure stays recorded").exhausted());
+    assert_eq!(agent.turns, 0, "permanent: no agent turn");
+    // An API wake that compares again ends the recorded failure.
+    *feed.error.lock().unwrap() = None;
+    let found = check_github_as(&fx.fleet, fx.node, root, "pr_draft", GithubLook::Act).unwrap();
+    assert!(matches!(found, GithubCheck::Waiting { .. }), "permanent, then a good look: {found:?}");
+
+    // The local babysitter counts its retries although each snapshot succeeds.
+    *feed.error.lock().unwrap() = Some(REVIEW_COMPARE_UNAVAILABLE);
+    assert!(read_wait(&fx).is_none(), "local retries start from no recorded failure");
     let mut pilot = autopilot(&fx, Budget::default()).with_pr_poll_interval(Duration::ZERO);
     let mut retry_wait_id = None;
     let max = tod_store::waits::DEFAULT_MAX_ATTEMPTS;
     for attempt in 1..max {
         let outcome = pilot.babysit(&fx.fleet, &mut agent, &mut (), true).unwrap();
-        let Some(Outcome::Waiting { what, due_at_ms }) = outcome else { panic!("{outcome:?}") };
-        assert!(what.contains("comparing tod's review of old-head"), "{what}");
-        let wait = read_wait(&fx).expect("comparison failure is recorded");
-        assert_eq!(wait.attempt, attempt);
-        assert_eq!(wait.due_at, due_at_ms);
-        assert_eq!(*retry_wait_id.get_or_insert(wait.id), wait.id);
+        let Some(Outcome::Waiting { what, due_at_ms }) = outcome else { panic!("local retries: {outcome:?}") };
+        assert!(what.contains("comparing tod's review of old-head"), "local retries: {what}");
+        let wait = read_wait(&fx).expect("local retries: comparison failure is recorded");
+        assert_eq!(wait.attempt, attempt, "local retries");
+        assert_eq!(wait.due_at, due_at_ms, "local retries");
+        assert_eq!(*retry_wait_id.get_or_insert(wait.id), wait.id, "local retries: one wait");
     }
 
     let outcome = pilot.babysit(&fx.fleet, &mut agent, &mut (), true).unwrap();
-    let Some(Outcome::Stopped { reason }) = outcome else { panic!("{outcome:?}") };
-    assert!(reason.contains(REVIEW_COMPARE_UNAVAILABLE), "{reason}");
-    assert!(read_wait(&fx).expect("spent retry budget stays recorded").exhausted());
+    let Some(Outcome::Stopped { reason }) = outcome else { panic!("local retries spent: {outcome:?}") };
+    assert!(reason.contains(REVIEW_COMPARE_UNAVAILABLE), "local retries spent: {reason}");
+    assert!(read_wait(&fx).expect("local retries spent: the budget stays recorded").exhausted());
 
     *feed.error.lock().unwrap() = None;
     let outcome = pilot.babysit(&fx.fleet, &mut agent, &mut (), true).unwrap();
-    assert_eq!(outcome, None);
-    assert!(read_wait(&fx).is_none());
-    assert_eq!(agent.turns, 0);
-    assert_eq!(openings(&fx, ProtocolKind::Review).len(), 1, "only the seeded review");
-}
-
-#[test]
-fn a_permanently_uncomparable_review_still_stops_without_an_agent_turn() {
-    let (fx, _) = own_review_comparison_fixture(REVIEW_COMPARE_INCOMPLETE);
-    let mut agent = FakeAgent::new(&fx.fleet);
-    let outcome = autopilot(&fx, Budget::default())
-        .babysit(&fx.fleet, &mut agent, &mut (), true)
-        .unwrap();
-    let Some(Outcome::Stopped { reason }) = outcome else { panic!("{outcome:?}") };
-    assert!(reason.starts_with(local::FAILED_PREFIX), "{reason}");
-    assert!(reason.contains(REVIEW_COMPARE_INCOMPLETE), "{reason}");
-    assert!(read_wait(&fx).expect("permanent failure stays recorded").exhausted());
-    assert_eq!(agent.turns, 0);
-}
-
-#[test]
-fn api_wake_review_comparison_records_read_retries_without_waking_an_agent() {
-    let (fx, feed) = own_review_comparison_fixture(REVIEW_COMPARE_UNAVAILABLE);
-    let root = &config(&fx).data_root;
-    for attempt in 1..=2 {
-        let found = check_github_as(&fx.fleet, fx.node, root, "pr_draft", GithubLook::Act).unwrap();
-        let GithubCheck::Unreadable(why) = found else { panic!("{found:?}") };
-        assert!(why.contains("comparing tod's review of old-head"), "{why}");
-        let next = look_failed_next_look(&fx.fleet, fx.node, false, &why, state::now_ms()).unwrap();
-        let wait = read_wait(&fx).expect("comparison failure is recorded");
-        assert_eq!(wait.attempt, attempt);
-        assert_eq!(wait.due_at, next);
-    }
-
-    *feed.error.lock().unwrap() = None;
-    let found = check_github_as(&fx.fleet, fx.node, root, "pr_draft", GithubLook::Act).unwrap();
-    assert!(matches!(found, GithubCheck::Waiting { .. }), "{found:?}");
-    assert!(read_wait(&fx).is_none());
-    assert_eq!(openings(&fx, ProtocolKind::Review).len(), 1, "only the seeded review");
+    assert_eq!(outcome, None, "local good read");
+    assert!(read_wait(&fx).is_none(), "local good read");
+    assert_eq!(agent.turns, 0, "local good read: no agent turn");
+    assert_eq!(openings(&fx, ProtocolKind::Review).len(), 1, "local good read: only the seeded review");
 }
 
 /// ENG-3558: the clean round in `review` reviewed exactly the change the pull
@@ -4065,6 +4027,11 @@ fn a_failing_check_goes_to_the_fix_agent_as_a_finding_and_a_change_reruns_it() {
     assert!(!rounds[1].failed);
     // And gate checks are there, each phase change too.
     assert!(timeline.iter().any(|e| e.kind == tod_store::node_timeline::KIND_GATE), "{timeline:#?}");
+    // Its quick fix came first, failed, and is recorded escalated; Fix gets its notes.
+    let rows = quick_fixes_of(&fx);
+    assert_eq!(rows.len(), 1, "failed quick fix: {rows:?}");
+    assert_eq!(rows[0].outcome, tod_store::quick_fixes::OUTCOME_ESCALATED, "failed quick fix");
+    assert!(fixes.iter().any(|(_, o)| o.contains("A quick fix") && o.contains("did not make it pass")), "failed quick fix: {fixes:?}");
 }
 
 const OK_FILE_CHECK: &str = "test -f ok.txt || { echo 'ok.txt is missing'; exit 1; }";
@@ -4209,18 +4176,6 @@ fn a_simple_finding_goes_to_one_quick_fix_and_needs_no_fix_turn() {
 }
 
 #[test]
-fn an_involved_finding_goes_to_fix_not_a_quick_fix() {
-    let (fx, mut agent) = scored_review("major", "involved", false);
-    let mut pilot = autopilot(&fx, Budget::default());
-    let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
-    // The reviewer never comes back clean, so the run ends not converging; what matters is the routing.
-    assert!(matches!(outcome, Outcome::NeedsHuman { .. }), "{outcome:?}");
-    assert!(quick_fixes_of(&fx).is_empty());
-    assert!(openings(&fx, ProtocolKind::QuickFix).is_empty());
-    assert!(!openings(&fx, ProtocolKind::Fix).is_empty());
-}
-
-#[test]
 fn a_nit_that_is_not_mechanical_is_left_at_once() {
     let (fx, mut agent) = scored_review("nit", "simple", false);
     let mut pilot = autopilot(&fx, Budget::default());
@@ -4262,25 +4217,6 @@ fn a_failed_review_quick_fix_hands_its_findings_to_fix() {
 }
 
 #[test]
-fn a_quick_fix_that_fails_goes_to_fix_with_its_notes_and_is_recorded_escalated() {
-    let fx = setup();
-    retire_outside_criteria(&fx);
-    let workspace = with_check(&fx, "review", "ok file", OK_FILE_CHECK);
-    let mut agent = FakeAgent::new(&fx.fleet);
-    agent.fix_writes = Some((workspace.join("ok.txt"), "fixed".into()));
-    let mut pilot = autopilot(&fx, Budget::default());
-    let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
-    assert_eq!(outcome, Outcome::Done, "{:#?}", pilot.state().steps);
-    let rows = quick_fixes_of(&fx);
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(rows[0].outcome, tod_store::quick_fixes::OUTCOME_ESCALATED);
-    let steps = &pilot.state().steps;
-    assert_eq!(steps.iter().filter(|s| s.step == "fix_checks").count(), 1, "{steps:#?}");
-    let fixes = openings(&fx, ProtocolKind::Fix);
-    assert!(fixes.iter().any(|(_, o)| o.contains("A quick fix") && o.contains("did not make it pass")), "{fixes:?}");
-}
-
-#[test]
 fn a_check_that_skips_quick_fixes_goes_straight_to_fix() {
     let fx = setup();
     retire_outside_criteria(&fx);
@@ -4311,24 +4247,6 @@ fn a_check_that_skips_quick_fixes_goes_straight_to_fix() {
     assert!(!openings(&fx, ProtocolKind::Fix).is_empty());
 }
 
-#[test]
-fn a_fix_that_changes_nothing_stops_the_run_instead_of_going_round() {
-    let fx = setup();
-    retire_outside_criteria(&fx);
-    with_check(&fx, "review", "", "exit 1");
-    let mut agent = FakeAgent::new(&fx.fleet);
-    let mut pilot = autopilot(&fx, Budget::default());
-    let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
-    match &outcome {
-        Outcome::NeedsHuman { reason: NeedsHuman::ChecksUnfixed { failing, .. } } => {
-            assert_eq!(failing, &["exit 1".to_string()], "a check with no label goes by its command");
-        }
-        other => panic!("{other:?} {:#?}", pilot.state().steps),
-    }
-    assert_eq!(lifecycle::current_state(&fx.fleet, fx.node).unwrap(), "review");
-    assert!(outcome_words(&outcome).contains("changed nothing"));
-}
-
 /// A check that reads a file outside the tracked tree (as an ignored file or
 /// the environment is), so the repair never changes the files' fingerprint.
 fn env_check(fx: &Fixture) -> PathBuf {
@@ -4353,19 +4271,31 @@ fn a_fix_that_changed_no_tracked_file_but_cured_the_check_is_progress() {
 }
 
 #[test]
-fn a_run_resumed_after_checks_unfixed_runs_the_failed_check_again() {
-    // Gap 213: the files the check failed on went away on their own; the
-    // resume served the stored failure (same fingerprint) and stopped again.
+fn a_fix_that_changes_nothing_stops_the_run_and_a_resume_runs_the_check_again() {
     let fx = setup();
     retire_outside_criteria(&fx);
-    let flag = env_check(&fx);
+    // As `env_check`, but with no label.
+    let flag = fx.root.join("env-flag");
+    let command = format!("test -f '{}' || {{ echo 'env flag is missing'; exit 1; }}", flag.display());
+    with_check(&fx, "review", "", &command);
     let mut agent = FakeAgent::new(&fx.fleet);
-    let first = autopilot(&fx, Budget::default()).run(&fx.fleet, &mut agent).unwrap();
-    assert!(matches!(first, Outcome::NeedsHuman { reason: NeedsHuman::ChecksUnfixed { .. } }), "{first:?}");
+    // A fix that changes nothing stops the run instead of going round.
+    let mut first = autopilot(&fx, Budget::default());
+    let outcome = first.run(&fx.fleet, &mut agent).unwrap();
+    match &outcome {
+        Outcome::NeedsHuman { reason: NeedsHuman::ChecksUnfixed { failing, .. } } => {
+            assert_eq!(failing, std::slice::from_ref(&command), "changed nothing: a check with no label goes by its command");
+        }
+        other => panic!("changed nothing: {other:?} {:#?}", first.state().steps),
+    }
+    assert_eq!(lifecycle::current_state(&fx.fleet, fx.node).unwrap(), "review", "changed nothing");
+    assert!(outcome_words(&outcome).contains("changed nothing"), "changed nothing: {}", outcome_words(&outcome));
+    // Gap 213: the files the check failed on went away on their own; the
+    // resume served the stored failure (same fingerprint) and stopped again.
     std::fs::write(&flag, "ok").unwrap();
     let mut pilot = autopilot(&fx, Budget::default());
     let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
-    assert_eq!(outcome, Outcome::Done, "{outcome:?} {:#?}", pilot.state().steps);
+    assert_eq!(outcome, Outcome::Done, "resumed: {outcome:?} {:#?}", pilot.state().steps);
 }
 
 #[test]
@@ -4386,37 +4316,32 @@ fn check_now_runs_a_failed_check_again_instead_of_serving_its_stored_failure() {
 }
 
 #[test]
-fn a_fix_that_could_not_start_is_not_a_fix_that_changed_nothing() {
+fn a_fix_that_could_not_start_is_sent_again_even_from_an_old_builds_saved_state() {
     // Gap 109: the quick fix and Fix agents failed to start (no agent in the
     // container). The failing checks must not count as sent: the next run
     // sends them again, and a working agent fixes them.
     let fx = setup();
     retire_outside_criteria(&fx);
     let workspace = with_check(&fx, "review", "ok file", OK_FILE_CHECK);
+    // In `review` already, so the agents that cannot start are the check's.
+    crate::lifecycle::set_lifecycle(&fx.fleet, fx.node, "review").unwrap();
     let mut broken = FakeAgent::new(&fx.fleet);
     broken.fail_turns = Some("No Claude ACP agent in dev container `c`".into());
     let first = autopilot(&fx, Budget::default()).run(&fx.fleet, &mut broken).unwrap();
-    assert!(!matches!(first, Outcome::NeedsHuman { reason: NeedsHuman::ChecksUnfixed { .. } }), "{first:?}");
-    let mut pilot = autopilot(&fx, Budget::default());
-    let mut agent = FakeAgent::new(&fx.fleet);
-    agent.fix_writes = Some((workspace.join("ok.txt"), "fixed".into()));
-    agent.quick_fix_writes = Some((workspace.join("ok.txt"), "fixed".into()));
-    let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
-    assert_eq!(outcome, Outcome::Done, "{outcome:?} {:#?}", pilot.state().steps);
-}
-
-#[test]
-fn checks_saved_as_sent_before_any_agent_ran_are_sent_again_not_stopped_on_old_words() {
+    let tried: Vec<_> = broken.log.lock().unwrap().iter().map(|(kind, _)| *kind).collect();
+    assert_eq!(tried, [ProtocolKind::QuickFix], "agent could not start: the quick fix was tried: {first:?}");
+    assert!(!matches!(first, Outcome::NeedsHuman { reason: NeedsHuman::ChecksUnfixed { .. } }), "agent could not start: {first:?}");
+    let sent = AutopilotState::load(&fx.root, fx.node).unwrap().loops.checks_sent;
+    assert_eq!(sent, None, "agent could not start: the checks are not saved as sent");
+    // The next run starts the agent again.
+    let turns = broken.log.lock().unwrap().len();
+    let again = autopilot(&fx, Budget::default()).run(&fx.fleet, &mut broken).unwrap();
+    assert!(!matches!(again, Outcome::NeedsHuman { reason: NeedsHuman::ChecksUnfixed { .. } }), "sent again: {again:?}");
+    assert!(broken.log.lock().unwrap().len() > turns, "sent again: an agent was started: {again:?}");
     // Gap 111: a run saved by a build older than gap 109 holds the failing
     // checks as sent although the quick fix only ever errored (no agent in the
     // container). Resumed, the new build stopped at once as "changed nothing",
     // quoting that old error, with no agent started.
-    let fx = setup();
-    retire_outside_criteria(&fx);
-    let workspace = with_check(&fx, "review", "ok file", OK_FILE_CHECK);
-    let mut broken = FakeAgent::new(&fx.fleet);
-    broken.fail_turns = Some("No Claude ACP agent in dev container `c`".into());
-    autopilot(&fx, Budget::default()).run(&fx.fleet, &mut broken).unwrap();
     let round = crate::checks::run_stale_notifying(&fx.fleet, fx.node, "review", &mut |_| {}).unwrap();
     let mut saved = AutopilotState::load(&fx.root, fx.node).unwrap();
     saved.loops.checks_sent = Some(round.fingerprint.clone());
@@ -4428,7 +4353,7 @@ fn checks_saved_as_sent_before_any_agent_ran_are_sent_again_not_stopped_on_old_w
     agent.fix_writes = Some((workspace.join("ok.txt"), "fixed".into()));
     agent.quick_fix_writes = Some((workspace.join("ok.txt"), "fixed".into()));
     let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
-    assert_eq!(outcome, Outcome::Done, "{outcome:?} {:#?}", pilot.state().steps);
+    assert_eq!(outcome, Outcome::Done, "old build's saved state: {outcome:?} {:#?}", pilot.state().steps);
 }
 
 #[test]
@@ -4829,6 +4754,16 @@ fn pr_draft_feedback_is_reviewed_and_fixed_before_it_is_pushed() {
     assert_eq!(owed, crate::pr_draft_review::Owed::Clear);
     assert!(fx.fleet.read(|conn| Ok(tod_store::review::ReviewRepo::new(conn).list_for_node(fx.node)?)).unwrap().iter().all(|f| !f.is_open()));
     assert!(Autopilot::new(config(&fx), fx.node, Budget::default()).unwrap().state().pr_change.is_none());
+    // Section 8 of `doc/lifecycle/find-it-first.md`: tod's push after a clean
+    // review is accounted for, never a process failure.
+    let pushes = pr_pushes(&fx);
+    assert_eq!(pushes.first().map(|p| p.0.as_str()), Some("baseline"), "tod's push accounted for: {pushes:?}");
+    assert!(
+        pushes.iter().any(|(verdict, protocol)| verdict == "pushed_by_tod" && protocol.as_deref() == Some("pr")),
+        "tod's push accounted for: the push turn's head is tod's own: {pushes:?}"
+    );
+    assert!(pushes.iter().all(|(verdict, _)| verdict != "unreviewed"), "tod's push accounted for: {pushes:?}");
+    assert!(failed_notes(&fx).is_empty(), "tod's push accounted for: {:?}", failed_notes(&fx));
 }
 
 /// The pull request's heads recorded on the node (`tod_store::pr_pushes`), as
@@ -4851,34 +4786,6 @@ fn failed_notes(fx: &Fixture) -> Vec<String> {
         .filter(|e| e.kind == tod_store::node_timeline::KIND_NOTE && e.failed)
         .map(|e| e.title)
         .collect()
-}
-
-/// Section 8 of `doc/lifecycle/find-it-first.md`: tod's push after a clean
-/// review is accounted for, never a process failure.
-#[test]
-fn a_head_tod_pushed_after_a_clean_review_is_not_flagged() {
-    let fx = setup();
-    retire_outside_criteria(&fx);
-    let dir = git_workspace(&fx);
-    with_pr_draft_review(&fx);
-    let feed = BranchFeed::new(&dir, vec![review_thread("PRRT_1", "src/lib.rs", 2, "Rename b.")], false);
-    crate::pr_readiness::set_feed_override(Some(feed.clone()));
-    linked_to_prs(&fx, "pr_draft", &["https://github.com/acme/app/pull/42"]);
-    let mut agent = branch_agent(&fx, &dir, &feed, edit_and_commit);
-    let outcome = autopilot(&fx, Budget::default()).with_pr_poll_interval(Duration::ZERO).run(&fx.fleet, &mut agent).unwrap();
-    assert_eq!(
-        steps_of(&turn_labels(&agent)),
-        ["pr", "pr:change", "guidance", "review", "fix", "review", "pr:push"],
-        "{outcome:?}"
-    );
-    let pushes = pr_pushes(&fx);
-    assert_eq!(pushes.first().map(|p| p.0.as_str()), Some("baseline"), "{pushes:?}");
-    assert!(
-        pushes.iter().any(|(verdict, protocol)| verdict == "pushed_by_tod" && protocol.as_deref() == Some("pr")),
-        "the push turn's head is tod's own: {pushes:?}"
-    );
-    assert!(pushes.iter().all(|(verdict, _)| verdict != "unreviewed"), "{pushes:?}");
-    assert!(failed_notes(&fx).is_empty(), "{:?}", failed_notes(&fx));
 }
 
 /// A push nothing reviewed (here the agent's opening turn pushes a change and
@@ -5360,7 +5267,7 @@ fn seed_unclean_review_saying(fx: &Fixture, summary: &str) {
 }
 
 #[test]
-fn reviews_that_each_leave_findings_standing_stop_at_the_round_limit_naming_them() {
+fn pr_draft_reviews_stop_at_the_round_limit_naming_findings_until_the_user_says_go_on() {
     let fx = setup();
     retire_outside_criteria(&fx);
     let feed = OwnReviewFeed::new(false);
@@ -5372,41 +5279,80 @@ fn reviews_that_each_leave_findings_standing_stop_at_the_round_limit_naming_them
     }
     assert_eq!(
         fx.fleet.read(|conn| crate::pr_draft_review::unconverged_rounds(conn, fx.node)).unwrap(),
-        REVIEW_ROUND_LIMIT
+        REVIEW_ROUND_LIMIT,
+        "at the limit"
     );
     let mut agent = FakeAgent::new(&fx.fleet);
-    let outcome = autopilot(&fx, Budget::default()).with_pr_poll_interval(Duration::ZERO).run(&fx.fleet, &mut agent).unwrap();
+    let mut pilot = autopilot(&fx, Budget::default()).with_pr_poll_interval(Duration::ZERO);
+    let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
     match &outcome {
         Outcome::NeedsHuman { reason: NeedsHuman::ReviewNotConverging { rounds, standing } } => {
-            assert_eq!(*rounds, REVIEW_ROUND_LIMIT);
-            assert!(standing.iter().any(|s| s.contains("Defect.")), "{standing:?}");
+            assert_eq!(*rounds, REVIEW_ROUND_LIMIT, "at the limit");
+            assert!(standing.iter().any(|s| s.contains("Defect.")), "at the limit: {standing:?}");
             let words = outcome_words(&outcome);
-            assert!(words.contains("Defect."), "{words}");
+            assert!(words.contains("Defect."), "at the limit: {words}");
         }
-        other => panic!("{other:?}"),
+        other => panic!("at the limit: {other:?}"),
     }
-    assert!(openings(&fx, ProtocolKind::Review).len() == REVIEW_ROUND_LIMIT as usize, "no further review ran");
+    assert!(openings(&fx, ProtocolKind::Review).len() == REVIEW_ROUND_LIMIT as usize, "at the limit: no further review ran");
+
+    // The user says go on: the rounds are counted from then.
+    let before = openings(&fx, ProtocolKind::Review).len();
+
+    let mut pilot = autopilot(&fx, Budget::default()).with_pr_poll_interval(Duration::ZERO);
+    pilot.user_go_on(&fx.fleet).unwrap();
+    std::thread::sleep(Duration::from_millis(3));
+    let _ = pilot.run(&fx.fleet, &mut agent).unwrap();
+    assert!(openings(&fx, ProtocolKind::Review).len() > before, "go on: the next review ran after the user went on");
 }
 
 /// Seen live (ENG-2068, 2026-11): Resume and Rerun after a stop at the round
 /// limit stopped again at once, because the rounds were never counted afresh.
 #[test]
-fn a_user_go_on_after_the_review_round_limit_starts_a_fresh_set_of_rounds() {
+fn a_review_that_never_comes_back_clean_stops_at_the_round_limit_until_the_user_says_go_on() {
     let fx = setup();
     retire_outside_criteria(&fx);
     let mut agent = FakeAgent::new(&fx.fleet);
     agent.review_never_clean = true;
     let reviews = |pilot: &Autopilot| pilot.state().steps.iter().filter(|s| s.step == "review").count();
     let mut pilot = autopilot(&fx, Budget::default());
+    // A review that never comes back clean stops for the user after the limit.
     let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
-    assert!(matches!(&outcome, Outcome::NeedsHuman { reason: NeedsHuman::ReviewNotConverging { .. } }), "{outcome:?}");
-    assert_eq!(reviews(&pilot), REVIEW_ROUND_LIMIT as usize);
+    let steps = &pilot.state().steps;
+    match &outcome {
+        Outcome::NeedsHuman { reason: NeedsHuman::ReviewNotConverging { rounds, standing } } => {
+            assert_eq!(*rounds, REVIEW_ROUND_LIMIT, "first stop");
+            // What the last review recorded, and the fixer's claim on it.
+            assert_eq!(standing.len(), 1, "first stop: {standing:?}");
+            assert!(standing[0].contains("Another defect.") && standing[0].contains("fixed"), "first stop: {standing:?}");
+        }
+        other => panic!("first stop: {other:?} {steps:#?}"),
+    }
+    // Review then fix, the limit's times, and no fix after the last one went
+    // unreviewed past the limit: each a conversation (so a session) of its own.
+    let of = |name: &str| steps.iter().filter(|s| s.step == name).collect::<Vec<_>>();
+    assert_eq!(of("review").len(), REVIEW_ROUND_LIMIT as usize, "first stop: {steps:#?}");
+    assert_eq!(of("fix").len(), REVIEW_ROUND_LIMIT as usize, "first stop: {steps:#?}");
+    let mut conversations: Vec<_> = of("review").iter().chain(of("fix").iter()).map(|s| s.conversation_id).collect();
+    conversations.sort();
+    conversations.dedup();
+    assert_eq!(conversations.len(), 2 * REVIEW_ROUND_LIMIT as usize, "first stop: {steps:#?}");
+    // The node stayed in `review`: nothing the fixer claimed moved it on.
+    assert_eq!(lifecycle::current_state(&fx.fleet, fx.node).unwrap(), "review", "first stop");
+    // And the user is told why, in words that say what to do.
+    let words = outcome_words(&outcome);
+    assert!(words.contains("rounds of review and fix"), "first stop: {words}");
+    // An involved finding goes to Fix, never to a quick fix.
+    assert!(quick_fixes_of(&fx).is_empty(), "first stop: no quick fix");
+    assert!(openings(&fx, ProtocolKind::QuickFix).is_empty(), "first stop: no quick fix session");
+    assert!(!openings(&fx, ProtocolKind::Fix).is_empty(), "first stop: Fix opened");
+
 
     // A wake nobody asked for (a timer, a restart) leaves the limit in force.
     let mut pilot = autopilot(&fx, Budget::default());
     let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
-    assert!(matches!(&outcome, Outcome::NeedsHuman { reason: NeedsHuman::ReviewNotConverging { .. } }), "{outcome:?}");
-    assert_eq!(reviews(&pilot), REVIEW_ROUND_LIMIT as usize, "no further review ran");
+    assert!(matches!(&outcome, Outcome::NeedsHuman { reason: NeedsHuman::ReviewNotConverging { .. } }), "plain wake: {outcome:?}");
+    assert_eq!(reviews(&pilot), REVIEW_ROUND_LIMIT as usize, "plain wake: no further review ran");
 
     // The user says go on (Resume, in a freshly loaded run as the supervisor's
     // wake and the daemon's start build it): the next review runs.
@@ -5415,42 +5361,18 @@ fn a_user_go_on_after_the_review_round_limit_starts_a_fresh_set_of_rounds() {
     let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
     match &outcome {
         Outcome::NeedsHuman { reason: NeedsHuman::ReviewNotConverging { rounds, .. } } => {
-            assert_eq!(*rounds, REVIEW_ROUND_LIMIT)
+            assert_eq!(*rounds, REVIEW_ROUND_LIMIT, "go on")
         }
-        other => panic!("{other:?}"),
+        other => panic!("go on: {other:?}"),
     }
-    assert_eq!(reviews(&pilot), 2 * REVIEW_ROUND_LIMIT as usize, "a whole new set of rounds ran, then the limit held");
+    assert_eq!(reviews(&pilot), 2 * REVIEW_ROUND_LIMIT as usize, "go on: a whole new set of rounds ran, then the limit held");
 
     // And again, after the second limit.
     let mut pilot = autopilot(&fx, Budget::default());
     pilot.user_go_on(&fx.fleet).unwrap();
     let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
-    assert!(matches!(&outcome, Outcome::NeedsHuman { reason: NeedsHuman::ReviewNotConverging { .. } }), "{outcome:?}");
-    assert_eq!(reviews(&pilot), 3 * REVIEW_ROUND_LIMIT as usize);
-}
-
-#[test]
-fn a_user_go_on_after_the_pr_draft_review_limit_counts_the_rounds_from_then() {
-    let fx = setup();
-    retire_outside_criteria(&fx);
-    let feed = OwnReviewFeed::new(false);
-    crate::pr_readiness::set_feed_override(Some(feed.clone()));
-    with_pr_draft_review(&fx);
-    linked_to_prs(&fx, "pr_draft", &["https://github.com/acme/app/pull/42"]);
-    for _ in 0..REVIEW_ROUND_LIMIT as usize {
-        seed_unclean_review_saying(&fx, "Defect.");
-    }
-    let mut agent = FakeAgent::new(&fx.fleet);
-    let mut pilot = autopilot(&fx, Budget::default()).with_pr_poll_interval(Duration::ZERO);
-    let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
-    assert!(matches!(&outcome, Outcome::NeedsHuman { reason: NeedsHuman::ReviewNotConverging { .. } }), "{outcome:?}");
-    let before = openings(&fx, ProtocolKind::Review).len();
-
-    let mut pilot = autopilot(&fx, Budget::default()).with_pr_poll_interval(Duration::ZERO);
-    pilot.user_go_on(&fx.fleet).unwrap();
-    std::thread::sleep(Duration::from_millis(3));
-    let _ = pilot.run(&fx.fleet, &mut agent).unwrap();
-    assert!(openings(&fx, ProtocolKind::Review).len() > before, "the next review ran after the user went on");
+    assert!(matches!(&outcome, Outcome::NeedsHuman { reason: NeedsHuman::ReviewNotConverging { .. } }), "second go on: {outcome:?}");
+    assert_eq!(reviews(&pilot), 3 * REVIEW_ROUND_LIMIT as usize, "second go on");
 }
 
 /// A pull request whose review bot may or may not come, and that keeps the
@@ -6459,56 +6381,59 @@ fn run_babysitter(fx: &Fixture, agent: &mut FakeAgent) -> Outcome {
 }
 
 #[test]
-fn a_check_the_agent_says_is_unrelated_is_asked_once_and_costs_no_more_turns() {
-    let (fx, _, mut agent, sent) = failing_check_node(true);
+fn a_check_said_unrelated_is_asked_once_survives_a_deploy_and_leaves_other_checks_to_the_agent() {
+    let (fx, feed, mut agent, sent) = failing_check_node(true);
     let outcome = run_babysitter(&fx, &mut agent);
     assert!(
         matches!(&outcome, Outcome::NeedsHuman { reason: NeedsHuman::Decision { pending: 1 } }),
-        "{outcome:?}"
+        "first ask: {outcome:?}"
     );
     // The prompt named the failing check.
-    assert!(sent.lock().unwrap()[0].contains("terraform"), "{}", sent.lock().unwrap()[0]);
-    assert_eq!(agent.turns, 1);
+    assert!(sent.lock().unwrap()[0].contains("terraform"), "first ask: {}", sent.lock().unwrap()[0]);
+    assert_eq!(agent.turns, 1, "first ask");
     let decisions = unrelated_decisions(&fx);
-    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions.len(), 1, "first ask");
     let d = &decisions[0];
-    assert_eq!(d.reason, "broken");
-    assert!(d.question.contains("acme/app#42") && d.question.contains("terraform"), "{}", d.question);
-    assert!(d.question.contains("the lock file in infra/ fails the same way on main"), "{}", d.question);
-    assert_eq!(d.options.len(), 2);
-    assert_eq!(d.options[1], "Fix it in this pull request");
+    assert_eq!(d.reason, "broken", "first ask");
+    assert!(d.question.contains("acme/app#42") && d.question.contains("terraform"), "first ask: {}", d.question);
+    assert!(d.question.contains("the lock file in infra/ fails the same way on main"), "first ask: {}", d.question);
+    assert_eq!(d.options.len(), 2, "first ask");
+    assert_eq!(d.options[1], "Fix it in this pull request", "first ask");
     // Again and again: still one question, no further turns.
     for _ in 0..3 {
         let outcome = run_babysitter(&fx, &mut agent);
-        assert!(matches!(&outcome, Outcome::NeedsHuman { reason: NeedsHuman::Decision { pending: 1 } }), "{outcome:?}");
+        assert!(matches!(&outcome, Outcome::NeedsHuman { reason: NeedsHuman::Decision { pending: 1 } }), "asked once: {outcome:?}");
     }
-    assert_eq!(agent.turns, 1);
-    assert_eq!(unrelated_decisions(&fx).len(), 1);
-}
+    assert_eq!(agent.turns, 1, "asked once");
+    assert_eq!(unrelated_decisions(&fx).len(), 1, "asked once");
 
-/// A pending question about one check must not stop the agent from working on
-/// another failing check that is the change's own: it is sent for that one,
-/// and when it cannot fix it, that is raised as a request of its own.
-#[test]
-fn a_pending_question_about_one_check_does_not_stop_work_on_another() {
-    let (fx, feed, mut agent, sent) = failing_check_node(true);
+    // A deploy must not withdraw the agent's claim that a check is not the
+    // change's: the rerun it caused changed nothing twice and stopped the run.
+    let later = chrono::Utc::now().timestamp_millis() + 60_000;
+    let withdrawn = crate::decision_recheck::sweep(&fx.fleet, later).unwrap();
+    assert!(withdrawn.is_empty(), "after a deploy: {withdrawn:?}");
     let outcome = run_babysitter(&fx, &mut agent);
-    assert!(matches!(&outcome, Outcome::NeedsHuman { reason: NeedsHuman::Decision { pending: 1 } }), "{outcome:?}");
-    assert_eq!(agent.turns, 1);
+    assert!(matches!(&outcome, Outcome::NeedsHuman { reason: NeedsHuman::Decision { pending: 1 } }), "after a deploy: {outcome:?}");
+    assert_eq!(agent.turns, 1, "after a deploy: no rerun");
+
+    // A pending question about one check must not stop the agent from working on
+    // another failing check that is the change's own: it is sent for that one,
+    // and when it cannot fix it, that is raised as a request of its own.
+    //
     // The change's own check starts failing too, with the question pending.
     *feed.own_failing.lock().unwrap() = vec!["containers".to_string()];
     let outcome = run_babysitter(&fx, &mut agent);
-    assert!(agent.turns >= 2, "the agent is sent for the other check: {outcome:?}");
+    assert!(agent.turns >= 2, "another check: the agent is sent for it: {outcome:?}");
     let prompts = sent.lock().unwrap().clone();
-    assert!(prompts[1].contains("containers"), "{}", prompts[1]);
+    assert!(prompts[1].contains("containers"), "another check: {}", prompts[1]);
     // The agent cannot fix it (nothing changes): that is its own request, not
     // a silent wait on the first question.
     let all = unrelated_decisions(&fx);
     assert!(
         all.iter().any(|d| d.status == "pending" && d.question.contains("containers")),
-        "{all:?} / {outcome:?}"
+        "another check: {all:?} / {outcome:?}"
     );
-    assert!(matches!(&outcome, Outcome::NeedsHuman { reason: NeedsHuman::Decision { pending: 2 } }), "{outcome:?}");
+    assert!(matches!(&outcome, Outcome::NeedsHuman { reason: NeedsHuman::Decision { pending: 2 } }), "another check: {outcome:?}");
 }
 
 #[test]
@@ -6837,21 +6762,6 @@ fn a_refused_rerun_is_counted_and_the_failure_then_goes_to_the_agent() {
     assert_eq!(refused, 2, "the default max_infra_reruns is 2: {notes:?}");
 }
 
-/// A deploy must not withdraw the agent's claim that a check is not the
-/// change's: the rerun it caused changed nothing twice and stopped the run.
-#[test]
-fn a_deploy_keeps_a_check_unrelated_claim() {
-    let (fx, _, mut agent, _) = failing_check_node(true);
-    run_babysitter(&fx, &mut agent);
-    assert_eq!(unrelated_decisions(&fx).len(), 1);
-    let later = chrono::Utc::now().timestamp_millis() + 60_000;
-    let withdrawn = crate::decision_recheck::sweep(&fx.fleet, later).unwrap();
-    assert!(withdrawn.is_empty(), "{withdrawn:?}");
-    let outcome = run_babysitter(&fx, &mut agent);
-    assert!(matches!(&outcome, Outcome::NeedsHuman { reason: NeedsHuman::Decision { pending: 1 } }), "{outcome:?}");
-    assert_eq!(agent.turns, 1, "no rerun after the deploy");
-}
-
 /// With one quiet turn already counted, the turn that records the check as
 /// unrelated must stop for the question, not for "changed nothing": a turn
 /// that asked the user is not a quiet turn.
@@ -7041,38 +6951,20 @@ fn the_round_limit_stops_a_review_however_new_the_findings_are() {
 /// Seen live: a draft pull request on a busy repository got a full review of
 /// every merge of the base into it (72 of them over a week), because any new
 /// head, not a new change, made a review owed.
-#[test]
-fn a_head_that_only_merges_the_base_in_is_not_reviewed_again() {
-    let fx = setup();
-    retire_outside_criteria(&fx);
-    let feed = Arc::new(MovingHeadFeed {
-        inner: OwnReviewFeed::new(false),
-        reads: Default::default(),
-        moves: 8 * REVIEW_ROUND_LIMIT as usize,
-        merge_only: true,
-    });
-    crate::pr_readiness::set_feed_override(Some(feed.clone()));
-    with_pr_draft_review(&fx);
-    a_finding_before_the_pull_request(&fx);
-    linked_to_prs(&fx, "pr_draft", &["https://github.com/acme/app/pull/42"]);
-    let mut agent = FakeAgent::new(&fx.fleet);
-    let outcome = autopilot(&fx, Budget::default()).with_pr_poll_interval(Duration::ZERO).run(&fx.fleet, &mut agent).unwrap();
-    let reviews = openings(&fx, ProtocolKind::Review).len();
-    assert_eq!(reviews, 1, "one review covers every merge of the base: {outcome:?}");
-}
-
-/// Seen live: Start did nothing but fail the gate ("has not reviewed the
+///
+/// Also seen live: Start did nothing but fail the gate ("has not reviewed the
 /// pull request's current head"). The review was called clear because only
 /// the base had been merged in, while the gate compared heads exactly, so no
 /// review was ever started. The cleared review now covers the new head.
 #[test]
-fn a_review_cleared_across_a_merge_of_the_base_passes_the_gate_on_the_new_head() {
+fn one_review_covers_every_merge_of_the_base_and_passes_the_gate_on_the_new_head() {
     let fx = setup();
     retire_outside_criteria(&fx);
+    let moves = 8 * REVIEW_ROUND_LIMIT as usize;
     let feed = Arc::new(MovingHeadFeed {
         inner: OwnReviewFeed::new(false),
         reads: Default::default(),
-        moves: 4,
+        moves,
         merge_only: true,
     });
     crate::pr_readiness::set_feed_override(Some(feed.clone()));
@@ -7081,13 +6973,15 @@ fn a_review_cleared_across_a_merge_of_the_base_passes_the_gate_on_the_new_head()
     linked_to_prs(&fx, "pr_draft", &["https://github.com/acme/app/pull/42"]);
     let mut agent = FakeAgent::new(&fx.fleet);
     let outcome = autopilot(&fx, Budget::default()).with_pr_poll_interval(Duration::ZERO).run(&fx.fleet, &mut agent).unwrap();
-    assert_eq!(openings(&fx, ProtocolKind::Review).len(), 1, "{outcome:?}");
+    assert_eq!(openings(&fx, ProtocolKind::Review).len(), 1, "one review covers every merge of the base: {outcome:?}");
     // By now the head has moved on, by merges of the base, and stays there.
     let outcome = autopilot(&fx, Budget::default()).with_pr_poll_interval(Duration::ZERO).run(&fx.fleet, &mut agent).unwrap();
-    assert_eq!(openings(&fx, ProtocolKind::Review).len(), 1, "{outcome:?}");
-    let heads = [("acme/app#42".to_string(), "head0004".to_string())].into();
+    assert_eq!(openings(&fx, ProtocolKind::Review).len(), 1, "a later run reviews nothing: {outcome:?}");
+    let reads = feed.reads.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(reads > moves, "every merge of the base was seen: {reads} reads");
+    let heads = [("acme/app#42".to_string(), format!("head{moves:04}"))].into();
     let gate = fx.fleet.read(|conn| crate::pr_draft_review::gate(conn, fx.node, &heads)).unwrap();
-    assert!(gate.is_ok(), "{gate:?} {outcome:?}");
+    assert!(gate.is_ok(), "the gate passes on the new head: {gate:?} {outcome:?}");
 }
 
 /// A base that moved is not work: no agent turn, no review, nothing woken.
@@ -7293,58 +7187,14 @@ fn a_branch_only_behind_is_updated_on_github_without_the_agent() {
     }
 }
 
-/// find-it-first 6h: every review round is two fresh sessions at once, the
-/// main reviewer (the round's lead) and the risk reviewer, recording into
-/// the node's one findings list; their openings are the same up to each
-/// one's assignment. `--agent mock` plays both.
-#[test]
-fn every_review_round_runs_a_main_and_a_risk_reviewer_with_one_shared_opening() {
-    use tod_store::review::Reviewer;
-    let fx = setup();
-    retire_outside_criteria(&fx);
-    let mut agent = FakeAgent::new(&fx.fleet);
-    let mut pilot = autopilot(&fx, Budget::default());
-    let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
-    assert_eq!(outcome, Outcome::Done);
-    let steps: Vec<&str> = pilot.state().steps.iter().map(|s| s.step.as_str()).filter(|s| s.starts_with("review")).collect();
-    // The mock finds one thing in the first round and nothing in the second.
-    assert_eq!(steps.iter().filter(|s| **s == "review").count(), 2, "{steps:?}");
-    assert_eq!(steps.iter().filter(|s| **s == "review (risk reviewer)").count(), 2, "{steps:?}");
-    let reviews: Vec<_> = fx
-        .fleet
-        .read(|conn| Ok(ConversationRepo::new(conn).conversations_for_focus(Focus::Node(fx.node))?))
-        .unwrap()
-        .into_iter()
-        .filter(|c| c.protocol == ProtocolKind::Review)
-        .collect();
-    let mains: Vec<_> = reviews.iter().filter(|c| c.reviewer == Some(Reviewer::Main)).collect();
-    let risks: Vec<_> = reviews.iter().filter(|c| c.reviewer == Some(Reviewer::Risk)).collect();
-    assert_eq!((mains.len(), risks.len(), reviews.len()), (2, 2, 4), "{reviews:#?}");
-    for main in &mains {
-        let partner: Vec<_> = risks.iter().filter(|r| r.review_round == Some(main.id)).collect();
-        assert_eq!(partner.len(), 1, "each round has one risk reviewer");
-        assert!(fx.fleet.read(|conn| tod_store::review::round::done(conn, main.id)).unwrap());
-        // The same opening up to the assignment, byte for byte.
-        let opening = |id| fx.fleet.read(|conn| ConversationRepo::new(conn).opening_context(id)).unwrap().unwrap();
-        let (main_opening, risk_opening) = (opening(main.id), opening(partner[0].id));
-        let (main_shared, main_assignment) = main_opening.split_once("# Your assignment").expect("the main reviewer's assignment");
-        let (risk_shared, risk_assignment) = risk_opening.split_once("# Your assignment").expect("the risk reviewer's assignment");
-        assert_eq!(main_shared, risk_shared, "the shared opening differs");
-        assert_ne!(main_assignment, risk_assignment);
-        assert!(risk_assignment.contains("(`data-writes`)"), "{risk_assignment}");
+/// Ends the run at the first boundary after the node was sent back.
+struct StopOnSendBack(Uuid);
+
+impl StepHook for StopOnSendBack {
+    fn at(&mut self, fleet: &FleetStore, _: Boundary) -> Result<Option<String>> {
+        let sent_back = !fleet.read(|conn| Ok(tod_store::send_back::SendBackRepo::new(conn).list_for_node(self.0)?))?.is_empty();
+        Ok(sent_back.then(|| "sent back".to_string()))
     }
-    // One findings list, each finding naming the reviewer that recorded it.
-    let findings = fx.fleet.read(|conn| Ok(tod_store::review::ReviewRepo::new(conn).list_for_node(fx.node)?)).unwrap();
-    assert!(!findings.is_empty());
-    assert!(findings.iter().all(|f| f.reviewer.is_some()), "{findings:#?}");
-    fx.fleet.read(|conn| {
-        for finding in findings {
-            let lesson = tod_store::lessons::by_event(conn, &format!("finding:{}", finding.id))?
-                .expect("leaving review captured its finding");
-            assert_eq!(lesson.attribution.review_finding_id, Some(finding.id));
-        }
-        Ok(())
-    }).unwrap();
 }
 
 /// Item 9: findings that share a root cause across three review rounds send
@@ -7359,7 +7209,7 @@ fn a_root_cause_that_comes_back_in_three_rounds_sends_the_task_to_design() {
     agent.review_never_clean = true;
     agent.review_root_cause = Some("The cache is trusted after a write".into());
     let mut pilot = autopilot(&fx, Budget::default());
-    let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
+    let outcome = pilot.run_with(&fx.fleet, &mut agent, &mut StopOnSendBack(fx.node)).unwrap();
     let rows = fx
         .fleet
         .read(|conn| Ok(tod_store::send_back::SendBackRepo::new(conn).list_for_node(fx.node)?))
@@ -7383,7 +7233,7 @@ fn a_root_cause_that_comes_back_in_three_rounds_sends_the_task_to_design() {
 /// Item 9, the other trigger: fixes that add more findings than they close,
 /// twice in a row, send the task back to design. A review that never comes
 /// back clean but neither repeats a cause nor grows is left to the round limit
-/// (`a_review_that_never_comes_back_clean_stops_for_the_user_after_the_round_limit`).
+/// (`a_review_that_never_comes_back_clean_stops_at_the_round_limit_until_the_user_says_go_on`).
 #[test]
 fn fixes_that_keep_adding_findings_send_the_task_to_design() {
     let fx = setup();
@@ -7394,7 +7244,7 @@ fn fixes_that_keep_adding_findings_send_the_task_to_design() {
     // Each review records one more finding than the one before.
     agent.review_growing = true;
     let mut pilot = autopilot(&fx, Budget::default());
-    let outcome = pilot.run(&fx.fleet, &mut agent).unwrap();
+    let outcome = pilot.run_with(&fx.fleet, &mut agent, &mut StopOnSendBack(fx.node)).unwrap();
     let rows = fx
         .fleet
         .read(|conn| Ok(tod_store::send_back::SendBackRepo::new(conn).list_for_node(fx.node)?))

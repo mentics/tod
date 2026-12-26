@@ -114,62 +114,54 @@ fn a_node_whose_done_work_is_not_on_its_branch_is_reopened_not_asked_about() {
     assert_eq!(steps.iter().filter(|s| s.step == "lost_work").count(), 1, "{steps:#?}");
 }
 
+/// One node through the lost-work rule's cases, in an order where no step
+/// leaves behind what a later one asserts: no done steps, done steps in other
+/// states, the replacement note, the reopen, and work of its own.
 #[test]
-fn the_steps_and_verdicts_a_lost_node_had_are_open_work_again() {
-    let fx = setup();
-    workspace_is_a_clone(&fx);
-    in_review_with_done_steps(&fx);
-    let cwd = tod_store::fleet::Workdir::host(fx.root.join("workspace"));
-    let starts = fx.fleet.read(|c| tod_store::branch_starts::get(c, &fx.node.to_string(), "task/x")).unwrap();
-    let repos = crate::lost_work::inspect(&cwd, Some("task/x"), &starts).unwrap();
-    assert!(crate::lost_work::is_lost(&repos), "{repos:?}");
-    let proof = crate::lost_work::check(&fx.fleet, fx.node, "review").unwrap().lost().expect("lost");
-    assert_eq!(proof.done_steps, 2);
-    crate::lost_work::reopen(&fx.fleet, fx.node, "review", &proof).unwrap();
-    assert_eq!(lifecycle::current_state(&fx.fleet, fx.node).unwrap(), "active");
-    let statuses: Vec<String> = fx
-        .fleet
-        .read(|c| Ok(PlanStepRepo::new(c).list_for_node(fx.node)?.into_iter().map(|s| s.status).collect()))
-        .unwrap();
-    assert!(statuses.iter().all(|s| s == "ready" || s == "pending"), "{statuses:?}");
-    // Nothing more to find once the steps are open.
-    assert!(crate::lost_work::check(&fx.fleet, fx.node, "verifying").unwrap().lost().is_none());
-}
-
-#[test]
-fn a_branch_with_commits_of_its_own_is_never_reopened() {
+fn lost_work_is_reopened_only_where_done_steps_have_no_work_on_the_branch() {
     let fx = setup();
     let workspace = workspace_is_a_clone(&fx);
-    std::fs::write(workspace.join("work"), "w").unwrap();
-    git_in(&workspace, &["add", "."]);
-    git_in(&workspace, &["commit", "-qm", "the node's work"]);
-    in_review_with_done_steps(&fx);
-    assert!(crate::lost_work::check(&fx.fleet, fx.node, "review").unwrap().lost().is_none());
-    assert_eq!(lifecycle::current_state(&fx.fleet, fx.node).unwrap(), "review");
-}
+    let lost = |state: &str| crate::lost_work::check(&fx.fleet, fx.node, state).unwrap().lost();
 
-#[test]
-fn a_node_with_no_done_steps_is_not_lost_work() {
-    let fx = setup();
-    workspace_is_a_clone(&fx);
-    assert!(crate::lost_work::check(&fx.fleet, fx.node, "review").unwrap().lost().is_none());
-}
+    // No done steps: nothing claimed, so nothing lost.
+    assert!(lost("review").is_none(), "no done steps");
 
-#[test]
-fn lost_work_is_only_looked_for_where_implementation_is_claimed_done() {
-    let fx = setup();
-    workspace_is_a_clone(&fx);
+    // Done steps, in a state where implementation is not claimed done.
     in_review_with_done_steps(&fx);
     for state in ["design", "planning", "active", "merged", "pr_draft"] {
-        assert!(crate::lost_work::check(&fx.fleet, fx.node, state).unwrap().lost().is_none(), "{state}");
+        assert!(lost(state).is_none(), "other states: {state}");
     }
-}
 
-#[test]
-fn only_the_broken_questions_of_the_checking_agents_are_withdrawn() {
-    let fx = setup();
-    workspace_is_a_clone(&fx);
-    in_review_with_done_steps(&fx);
+    // A replaced sandbox leaves a note per repository on the node, so lost
+    // submodule work is counted and not found only when an agent notices.
+    let gone = crate::lost_work::record_replacement(&fx.fleet, fx.node, "old-box", "new-box").unwrap();
+    assert!(gone.is_empty(), "replacement note: no submodules here: {gone:?}");
+    let timeline = fx.fleet.read(|c| tod_store::node_timeline::TimelineRepo::new(c).list(fx.node)).unwrap();
+    let note = timeline.iter().find(|e| e.title == crate::lost_work::REPLACED_TITLE).expect("replacement note: a note");
+    assert!(
+        note.detail.contains("old-box") && note.detail.contains("new-box") && note.detail.contains(".: Untouched"),
+        "replacement note: {}",
+        note.detail
+    );
+    assert!(!note.failed, "replacement note: not failed");
+
+    // Seen live (2026-11-21): the Activity showed "Sandbox replaced: work
+    // check" three times in a row. The same finding straight after itself is
+    // noted once; a different one (or one after another event) is noted again.
+    for (old, new) in [("box-1", "box-2"), ("box-2", "box-3"), ("box-3", "box-4")] {
+        crate::lost_work::record_replacement(&fx.fleet, fx.node, old, new).unwrap();
+    }
+    let notes = fx
+        .fleet
+        .read(|c| tod_store::node_timeline::TimelineRepo::new(c).list(fx.node))
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.title == crate::lost_work::REPLACED_TITLE)
+        .count();
+    assert_eq!(notes, 1, "identical replacement notes are not repeated");
+
+    // Reopen: only the broken questions of the checking agents are withdrawn,
+    // and the steps and verdicts are open work again.
     ask_broken(&fx, "review");
     ask_broken(&fx, "implementation");
     // A tool failure from the same agent is not about the missing work.
@@ -207,8 +199,19 @@ fn only_the_broken_questions_of_the_checking_agents_are_withdrawn() {
             },
         )
         .unwrap();
-    let proof = crate::lost_work::check(&fx.fleet, fx.node, "review").unwrap().lost().expect("lost");
+    let cwd = tod_store::fleet::Workdir::host(fx.root.join("workspace"));
+    let starts = fx.fleet.read(|c| tod_store::branch_starts::get(c, &fx.node.to_string(), "task/x")).unwrap();
+    let repos = crate::lost_work::inspect(&cwd, Some("task/x"), &starts).unwrap();
+    assert!(crate::lost_work::is_lost(&repos), "reopen: {repos:?}");
+    let proof = lost("review").expect("reopen: lost");
+    assert_eq!(proof.done_steps, 2, "reopen: done steps");
     crate::lost_work::reopen(&fx.fleet, fx.node, "review", &proof).unwrap();
+    assert_eq!(lifecycle::current_state(&fx.fleet, fx.node).unwrap(), "active", "reopen: state");
+    let statuses: Vec<String> = fx
+        .fleet
+        .read(|c| Ok(PlanStepRepo::new(c).list_for_node(fx.node)?.into_iter().map(|s| s.status).collect()))
+        .unwrap();
+    assert!(statuses.iter().all(|s| s == "ready" || s == "pending"), "reopen: {statuses:?}");
     let pending: Vec<String> = fx
         .fleet
         .read(|c| Ok(tod_store::decisions::DecisionRepo::new(c).list_pending_for_node(fx.node)?))
@@ -216,9 +219,20 @@ fn only_the_broken_questions_of_the_checking_agents_are_withdrawn() {
         .into_iter()
         .map(|d| d.question)
         .collect();
-    assert_eq!(pending.len(), 3, "{pending:?}");
-    assert!(pending.iter().any(|q| q.contains("401")), "{pending:?}");
-    assert!(pending.iter().any(|q| q == "Which API?"));
+    assert_eq!(pending.len(), 3, "reopen: {pending:?}");
+    assert!(pending.iter().any(|q| q.contains("401")), "reopen: {pending:?}");
+    assert!(pending.iter().any(|q| q == "Which API?"), "reopen: {pending:?}");
+    // Nothing more to find once the steps are open.
+    assert!(lost("verifying").is_none(), "reopen: nothing more to find");
+
+    // A branch with commits of its own is never reopened.
+    in_review_with_done_steps(&fx);
+    assert!(lost("review").is_some(), "own commits: lost before the commit");
+    std::fs::write(workspace.join("work"), "w").unwrap();
+    git_in(&workspace, &["add", "."]);
+    git_in(&workspace, &["commit", "-qm", "the node's work"]);
+    assert!(lost("review").is_none(), "own commits: not lost");
+    assert_eq!(lifecycle::current_state(&fx.fleet, fx.node).unwrap(), "review", "own commits: state");
 }
 
 #[test]
@@ -284,17 +298,25 @@ fn assert_unproven_not_reopened(fx: &Fixture) {
 }
 
 /// P1: a branch never pushed, replaced at a base that moved on, is neither
-/// called merged nor lost: nothing proves where its work went.
+/// called merged nor lost: nothing proves where its work went. And the first
+/// birth record is kept: a replacement that finds the branch fresh at a
+/// different commit is kept apart (the same commit changes nothing).
 #[test]
-fn an_unpushed_stub_replaced_at_a_moved_base_is_unproven() {
+fn a_replaced_unpushed_stub_is_unproven_and_keeps_its_first_birth() {
     let fx = setup();
     let workspace = workspace_is_a_clone(&fx);
+    let first = fx.fleet.read(|c| tod_store::branch_starts::get(c, &fx.node.to_string(), "task/x")).unwrap();
+    assert!(first.replaced.is_empty(), "first birth: nothing replaced");
     git_in(&workspace, &["checkout", "-q", "main"]);
     std::fs::write(workspace.join("later"), "l").unwrap();
     git_in(&workspace, &["add", "."]);
     git_in(&workspace, &["commit", "-qm", "main moves"]);
     git_in(&workspace, &["push", "-q", "origin", "main"]);
     replace_checkout(&fx, &workspace);
+    let after = fx.fleet.read(|c| tod_store::branch_starts::get(c, &fx.node.to_string(), "task/x")).unwrap();
+    assert_eq!(after.born, first.born, "first birth kept");
+    assert_ne!(after.replaced.get("."), first.born.get("."), "later birth kept apart");
+    assert!(after.replaced.contains_key("."), "later birth kept apart");
     assert_unproven_not_reopened(&fx);
 }
 
@@ -325,91 +347,55 @@ fn merged_and_deleted_then_replaced_is_never_lost() {
     }
 }
 
-/// The first record is kept: a replacement that finds the branch fresh at the
-/// same commit changes nothing, a different one is kept apart.
-#[test]
-fn the_first_birth_is_kept_and_a_later_different_one_is_kept_apart() {
-    let fx = setup();
-    let workspace = workspace_is_a_clone(&fx);
-    let first = fx.fleet.read(|c| tod_store::branch_starts::get(c, &fx.node.to_string(), "task/x")).unwrap();
-    assert!(first.replaced.is_empty());
-    git_in(&workspace, &["checkout", "-q", "main"]);
-    std::fs::write(workspace.join("later"), "l").unwrap();
-    git_in(&workspace, &["add", "."]);
-    git_in(&workspace, &["commit", "-qm", "main moves"]);
-    git_in(&workspace, &["push", "-q", "origin", "main"]);
-    replace_checkout(&fx, &workspace);
-    let after = fx.fleet.read(|c| tod_store::branch_starts::get(c, &fx.node.to_string(), "task/x")).unwrap();
-    assert_eq!(after.born, first.born);
-    assert_ne!(after.replaced.get("."), first.born.get("."));
-    assert!(after.replaced.contains_key("."));
-}
-
-/// A node made before the record existed (no row), its work done, merged and
-/// the branch deleted everywhere, then its sandbox replaced at main's tip: the
-/// birth seen now is not the node's first, so it is never a stub to trust.
-fn pre_existing_node_replaced(squash: bool, state: &str, skipped_first_capture: bool) {
-    let fx = setup();
-    retire_outside_criteria(&fx);
-    let workspace = workspace_is_a_clone(&fx);
-    // No row: made before the table existed, or the first capture skipped
-    // because origin already had the branch.
-    let conn = rusqlite::Connection::open(fx.fleet.paths().db()).unwrap();
-    conn.execute("DELETE FROM node_branch_starts", []).unwrap();
-    drop(conn);
-    if skipped_first_capture {
-        git_in(&workspace, &["push", "-q", "origin", "HEAD:refs/heads/task/x"]);
-        git_in(&workspace, &["fetch", "-q", "origin"]);
-        let skipped = tod_store::fleet::checkout_start::capture(&tod_store::fleet::Workdir::host(&workspace), "task/x").unwrap();
-        assert!(!skipped.contains_key("."), "{skipped:?}");
-        git_in(&workspace, &["push", "-q", "origin", ":refs/heads/task/x"]);
-    }
-    std::fs::write(workspace.join("work"), "w").unwrap();
-    git_in(&workspace, &["add", "."]);
-    git_in(&workspace, &["commit", "-qm", "the node's work"]);
-    git_in(&workspace, &["push", "-q", "origin", "HEAD:refs/heads/task/x"]);
-    git_in(&workspace, &["checkout", "-q", "main"]);
-    if squash {
-        std::fs::write(workspace.join("work"), "w").unwrap();
-        git_in(&workspace, &["add", "."]);
-        git_in(&workspace, &["commit", "-qm", "squashed"]);
-    } else {
-        git_in(&workspace, &["merge", "-q", "--ff-only", "task/x"]);
-    }
-    git_in(&workspace, &["push", "-q", "origin", "main"]);
-    git_in(&workspace, &["branch", "-q", "-D", "task/x"]);
-    git_in(&workspace, &["push", "-q", "origin", ":refs/heads/task/x"]);
-    in_review_with_done_steps(&fx);
-    if state != "review" {
-        fx.fleet
-            .enqueue_outline(OutlineMutation::SetLifecycle { node_id: fx.node, state: state.into() })
-            .unwrap();
-        fx.fleet.writer().flush().unwrap();
-        fx.fleet.reload_if_stale().unwrap();
-    }
-    replace_checkout(&fx, &workspace);
-    let finding = crate::lost_work::reopen_if_lost(&fx.fleet, fx.node).unwrap();
-    assert!(matches!(finding, crate::lost_work::Finding::Unproven(_)), "{finding:?}");
-    assert_eq!(lifecycle::current_state(&fx.fleet, fx.node).unwrap(), state);
-    let starts = fx.fleet.read(|c| tod_store::branch_starts::get(c, &fx.node.to_string(), "task/x")).unwrap();
-    assert!(starts.born.is_empty(), "{starts:?}");
-}
-
+/// A node made before the record existed (no row), or whose first capture was
+/// skipped because origin already had the branch (that a capture then records
+/// nothing is asserted in `crate::lost_work`): its work done, merged and the
+/// branch deleted everywhere, then its sandbox replaced at main's tip. The
+/// birth seen now is not the node's first, so it is never a stub to trust, in
+/// `review` or in `pr`.
 #[test]
 fn a_node_with_no_record_and_done_work_merged_and_replaced_is_never_lost() {
     for squash in [false, true] {
-        pre_existing_node_replaced(squash, "review", false);
+        let fx = setup();
+        retire_outside_criteria(&fx);
+        let workspace = workspace_is_a_clone(&fx);
+        let conn = rusqlite::Connection::open(fx.fleet.paths().db()).unwrap();
+        conn.execute("DELETE FROM node_branch_starts", []).unwrap();
+        drop(conn);
+        std::fs::write(workspace.join("work"), "w").unwrap();
+        git_in(&workspace, &["add", "."]);
+        git_in(&workspace, &["commit", "-qm", "the node's work"]);
+        git_in(&workspace, &["push", "-q", "origin", "HEAD:refs/heads/task/x"]);
+        git_in(&workspace, &["checkout", "-q", "main"]);
+        if squash {
+            std::fs::write(workspace.join("work"), "w").unwrap();
+            git_in(&workspace, &["add", "."]);
+            git_in(&workspace, &["commit", "-qm", "squashed"]);
+        } else {
+            git_in(&workspace, &["merge", "-q", "--ff-only", "task/x"]);
+        }
+        git_in(&workspace, &["push", "-q", "origin", "main"]);
+        git_in(&workspace, &["branch", "-q", "-D", "task/x"]);
+        git_in(&workspace, &["push", "-q", "origin", ":refs/heads/task/x"]);
+        in_review_with_done_steps(&fx);
+        replace_checkout(&fx, &workspace);
+        let unproven = |state: &str| {
+            let finding = crate::lost_work::reopen_if_lost(&fx.fleet, fx.node).unwrap();
+            assert!(matches!(finding, crate::lost_work::Finding::Unproven(_)), "squash {squash}, {state}: {finding:?}");
+            assert_eq!(lifecycle::current_state(&fx.fleet, fx.node).unwrap(), state, "squash {squash}, {state}");
+            let starts = fx.fleet.read(|c| tod_store::branch_starts::get(c, &fx.node.to_string(), "task/x")).unwrap();
+            assert!(starts.born.is_empty(), "squash {squash}, {state}: {starts:?}");
+        };
+        unproven("review");
+        if !squash {
+            fx.fleet
+                .enqueue_outline(OutlineMutation::SetLifecycle { node_id: fx.node, state: "pr".into() })
+                .unwrap();
+            fx.fleet.writer().flush().unwrap();
+            fx.fleet.reload_if_stale().unwrap();
+            unproven("pr");
+        }
     }
-}
-
-#[test]
-fn a_skipped_first_capture_then_merged_and_replaced_is_never_lost() {
-    pre_existing_node_replaced(false, "review", true);
-}
-
-#[test]
-fn a_node_in_pr_with_no_record_merged_and_replaced_is_never_lost() {
-    pre_existing_node_replaced(false, "pr", false);
 }
 
 fn set_every_step(fx: &Fixture, status: &str) {
@@ -432,53 +418,13 @@ fn set_every_step(fx: &Fixture, status: &str) {
     fx.fleet.reload_if_stale().unwrap();
 }
 
-/// S1: a node with no implementation conversation whose steps were done through
-/// `update_status`, merged and deleted, the steps reset to pending, then the
-/// sandbox replaced at main's tip, then the steps marked verified again with no
-/// new commit. The reset must not make the birth look like the node's first.
-#[test]
-fn steps_reset_to_pending_before_a_replacement_do_not_make_it_a_first_checkout() {
-    let fx = setup();
-    retire_outside_criteria(&fx);
-    let workspace = workspace_is_a_clone(&fx);
-    let conn = rusqlite::Connection::open(fx.fleet.paths().db()).unwrap();
-    conn.execute("DELETE FROM node_branch_starts", []).unwrap();
-    drop(conn);
-    set_every_step(&fx, "implemented");
-    std::fs::write(workspace.join("work"), "w").unwrap();
-    git_in(&workspace, &["add", "."]);
-    git_in(&workspace, &["commit", "-qm", "the node's work"]);
-    git_in(&workspace, &["push", "-q", "origin", "HEAD:refs/heads/task/x"]);
-    git_in(&workspace, &["checkout", "-q", "main"]);
-    git_in(&workspace, &["merge", "-q", "--ff-only", "task/x"]);
-    git_in(&workspace, &["push", "-q", "origin", "main"]);
-    git_in(&workspace, &["branch", "-q", "-D", "task/x"]);
-    git_in(&workspace, &["push", "-q", "origin", ":refs/heads/task/x"]);
-    set_every_step(&fx, "pending");
-    fx.fleet
-        .enqueue_outline(OutlineMutation::SetLifecycle { node_id: fx.node, state: "active".into() })
-        .unwrap();
-    fx.fleet.writer().flush().unwrap();
-    replace_checkout(&fx, &workspace);
-    set_every_step(&fx, "verified");
-    fx.fleet
-        .enqueue_outline(OutlineMutation::SetLifecycle { node_id: fx.node, state: "review".into() })
-        .unwrap();
-    fx.fleet.writer().flush().unwrap();
-    fx.fleet.reload_if_stale().unwrap();
-    let starts = fx.fleet.read(|c| tod_store::branch_starts::get(c, &fx.node.to_string(), "task/x")).unwrap();
-    assert!(starts.born.is_empty(), "{starts:?}");
-    let finding = crate::lost_work::reopen_if_lost(&fx.fleet, fx.node).unwrap();
-    assert!(matches!(finding, crate::lost_work::Finding::Unproven(_)), "{finding:?}");
-    assert_eq!(lifecycle::current_state(&fx.fleet, fx.node).unwrap(), "review");
-}
-
 /// S1 with nothing else to protect it: the node stays `proposed` (no activity,
 /// no lifecycle state past `active`) until after the replacement, so only the
-/// sticky mark says it worked. A node with no implementation conversation whose steps were done through
-/// `update_status`, merged and deleted, the steps reset to pending, then the
-/// sandbox replaced at main's tip, then the steps marked verified again with no
-/// new commit. The reset must not make the birth look like the node's first.
+/// sticky mark says it worked. A node with no implementation conversation whose
+/// steps were done through `update_status`, merged and deleted, the steps reset
+/// to pending, then the sandbox replaced at main's tip, then the steps marked
+/// verified again with no new commit. The reset must not make the birth look
+/// like the node's first.
 #[test]
 fn steps_reset_to_pending_on_a_proposed_node_are_remembered_by_the_sticky_mark_alone() {
     let fx = setup();
@@ -515,43 +461,6 @@ fn steps_reset_to_pending_on_a_proposed_node_are_remembered_by_the_sticky_mark_a
     let finding = crate::lost_work::reopen_if_lost(&fx.fleet, fx.node).unwrap();
     assert!(matches!(finding, crate::lost_work::Finding::Unproven(_)), "{finding:?}");
     assert_eq!(lifecycle::current_state(&fx.fleet, fx.node).unwrap(), "review");
-}
-
-/// A replaced sandbox leaves a note per repository on the node, so lost
-/// submodule work is counted and not found only when an agent notices.
-#[test]
-fn a_replaced_sandbox_records_what_its_checkout_holds_of_the_nodes_work() {
-    let fx = setup();
-    workspace_is_a_clone(&fx);
-    in_review_with_done_steps(&fx);
-    let lost = crate::lost_work::record_replacement(&fx.fleet, fx.node, "old-box", "new-box").unwrap();
-    assert!(lost.is_empty(), "no submodules here: {lost:?}");
-    let timeline = fx.fleet.read(|c| tod_store::node_timeline::TimelineRepo::new(c).list(fx.node)).unwrap();
-    let note = timeline.iter().find(|e| e.title == crate::lost_work::REPLACED_TITLE).expect("a note");
-    assert!(note.detail.contains("old-box") && note.detail.contains("new-box") && note.detail.contains(".: Untouched"), "{}", note.detail);
-    assert!(!note.failed);
-}
-
-/// Seen live (2026-11-21): the Activity showed "Sandbox replaced: work check"
-/// three times in a row. The same finding straight after itself is noted once;
-/// a different one (or one after another event) is noted again.
-#[test]
-fn an_identical_replacement_note_is_not_repeated_straight_after_itself() {
-    let fx = setup();
-    workspace_is_a_clone(&fx);
-    in_review_with_done_steps(&fx);
-    let notes = |fx: &Fixture| {
-        fx.fleet
-            .read(|c| tod_store::node_timeline::TimelineRepo::new(c).list(fx.node))
-            .unwrap()
-            .into_iter()
-            .filter(|e| e.title == crate::lost_work::REPLACED_TITLE)
-            .count()
-    };
-    crate::lost_work::record_replacement(&fx.fleet, fx.node, "box-1", "box-2").unwrap();
-    crate::lost_work::record_replacement(&fx.fleet, fx.node, "box-2", "box-3").unwrap();
-    crate::lost_work::record_replacement(&fx.fleet, fx.node, "box-3", "box-4").unwrap();
-    assert_eq!(notes(&fx), 1);
 }
 
 /// Shepherd gap 63: every repository "Unknown" must not read "No submodule
@@ -599,65 +508,44 @@ fn in_state_with_done_steps(fx: &Fixture, state: &str) {
     fx.fleet.reload_if_stale().ok();
 }
 
+/// What the branch holds drives the lost finding, the work gate criterion and
+/// the implement protocol, on one checkout.
+///
 /// Gap 57 (ENG-3311): steps verified, the checkout holds none of the work, and
 /// nothing records where the branch started (a node moved to a new checkout).
 /// The branch proves nothing in general, but in `verifying` no pull request can
-/// have merged it, so it is lost; in `review` it stays unproven.
+/// have merged it, so it is lost; in `review` it stays unproven. And the
+/// implement protocol is done when the steps are closed and the tests green, but
+/// not while the branch holds none of the work.
 #[test]
-fn verifying_with_no_work_on_a_branch_with_no_birth_record_is_lost() {
-    let fx = setup();
-    workspace_is_a_clone(&fx);
-    let conn = rusqlite::Connection::open(fx.fleet.paths().db()).unwrap();
-    conn.execute("DELETE FROM node_branch_starts", []).unwrap();
-    drop(conn);
-    in_state_with_done_steps(&fx, "verifying");
-    let finding = crate::lost_work::check(&fx.fleet, fx.node, "verifying").unwrap();
-    assert!(matches!(finding, crate::lost_work::Finding::Lost(_)), "{finding:?}");
-    let finding = crate::lost_work::check(&fx.fleet, fx.node, "review").unwrap();
-    assert!(matches!(finding, crate::lost_work::Finding::Unproven(_)), "{finding:?}");
-}
-
-#[test]
-fn the_work_gate_criterion_fails_on_a_branch_without_the_work_and_passes_with_it() {
-    let fx = setup();
-    let workspace = workspace_is_a_clone(&fx);
-    let conn = rusqlite::Connection::open(fx.fleet.paths().db()).unwrap();
-    conn.execute("DELETE FROM node_branch_starts", []).unwrap();
-    drop(conn);
-    in_state_with_done_steps(&fx, "verifying");
-    assert!(crate::lost_work::code_missing(&fx.fleet, fx.node).unwrap().is_some());
-    let c = crate::lost_work::gate_criterion(&fx.fleet, fx.node, "verifying", "review").unwrap().expect("a criterion");
-    assert_eq!(c.outcome, tod_store::outline::OUTCOME_FAIL);
-    assert!(crate::lost_work::is_work_criterion(&c.criterion));
-    // Not looked at where the claim is not made.
-    assert!(crate::lost_work::gate_criterion(&fx.fleet, fx.node, "review", "pr").unwrap().is_none());
-    // Uncommitted work counts: it is in the branch's checkout.
-    std::fs::write(workspace.join("work"), "w").unwrap();
-    assert!(crate::lost_work::code_missing(&fx.fleet, fx.node).unwrap().is_none());
-    let c = crate::lost_work::gate_criterion(&fx.fleet, fx.node, "verifying", "review").unwrap().expect("a criterion");
-    assert_eq!(c.outcome, tod_store::outline::OUTCOME_PASS);
-}
-
-#[test]
-fn a_plan_that_says_no_code_change_needs_no_work_on_the_branch() {
-    let fx = setup();
-    workspace_is_a_clone(&fx);
-    in_state_with_done_steps(&fx, "verifying");
-    let conn = rusqlite::Connection::open(fx.fleet.paths().db()).unwrap();
-    conn.execute("UPDATE node_plan_steps SET body = 'Confirm the setting. No code change.' WHERE rowid = (SELECT MIN(rowid) FROM node_plan_steps)", []).unwrap();
-    drop(conn);
-    fx.fleet.reload_if_stale().ok();
-    assert!(crate::lost_work::code_missing(&fx.fleet, fx.node).unwrap().is_none());
-}
-
-/// Gap 57: the implement protocol is done when the steps are closed and the
-/// tests green, but not while the branch holds none of the work.
-#[test]
-fn implementation_is_not_done_while_the_branch_holds_none_of_the_work() {
+fn work_missing_from_the_branch_is_lost_fails_the_gate_and_holds_implementation() {
     use crate::conversation::implement::{ImplementationProtocol, TestRun};
     use crate::conversation::protocol::{Next, Protocol, ProtocolEnv, Stop, TurnContext};
     let fx = setup();
     let workspace = workspace_is_a_clone(&fx);
+    in_state_with_done_steps(&fx, "verifying");
+    let missing = || crate::lost_work::code_missing(&fx.fleet, fx.node).unwrap();
+    let sql = |statement: &str, param: &str| {
+        let conn = rusqlite::Connection::open(fx.fleet.paths().db()).unwrap();
+        conn.execute(statement, [param]).unwrap();
+        drop(conn);
+        fx.fleet.reload_if_stale().ok();
+    };
+
+    // A plan that says "No code change" needs no work on the branch.
+    assert!(missing().is_some(), "no code change: missing before the plan says so");
+    let first_step = "rowid = (SELECT MIN(rowid) FROM node_plan_steps)";
+    let body: String = rusqlite::Connection::open(fx.fleet.paths().db())
+        .unwrap()
+        .query_row(&format!("SELECT body FROM node_plan_steps WHERE {first_step}"), [], |r| r.get(0))
+        .unwrap();
+    let set_body = |body: &str| sql(&format!("UPDATE node_plan_steps SET body = ?1 WHERE {first_step}"), body);
+    set_body("Confirm the setting. No code change.");
+    assert!(missing().is_none(), "no code change");
+    set_body(&body);
+    assert!(missing().is_some(), "no code change: restored");
+
+    // Implementation is not done while the branch holds none of the work.
     in_state_with_done_steps(&fx, "active");
     let media = crate::media::MediaPaths::discover().expect("media paths");
     let run = TestRun { command: "t".into(), passed: 3, failed: 0, errors: 0 };
@@ -674,7 +562,32 @@ fn implementation_is_not_done_while_the_branch_holds_none_of_the_work() {
             .next(&TurnContext { env: &env, report: Some(&report), continuations: 0, progressed: true })
             .unwrap()
     };
-    assert!(matches!(decide(), Next::Continue { .. }));
+    assert!(matches!(decide(), Next::Continue { .. }), "implement protocol without work");
     std::fs::write(workspace.join("work"), "w").unwrap();
-    assert!(matches!(decide(), Next::Done(Stop::Complete)));
+    assert!(matches!(decide(), Next::Done(Stop::Complete)), "implement protocol with work");
+    std::fs::remove_file(workspace.join("work")).unwrap();
+
+    // With no birth record: lost in verifying, unproven in review.
+    sql("DELETE FROM node_branch_starts WHERE branch = ?1", "task/x");
+    in_state_with_done_steps(&fx, "verifying");
+    let finding = crate::lost_work::check(&fx.fleet, fx.node, "verifying").unwrap();
+    assert!(matches!(finding, crate::lost_work::Finding::Lost(_)), "no birth record, verifying: {finding:?}");
+    let finding = crate::lost_work::check(&fx.fleet, fx.node, "review").unwrap();
+    assert!(matches!(finding, crate::lost_work::Finding::Unproven(_)), "no birth record, review: {finding:?}");
+
+    // The gate criterion fails without the work and passes with it.
+    assert!(missing().is_some(), "gate: missing");
+    let c = crate::lost_work::gate_criterion(&fx.fleet, fx.node, "verifying", "review").unwrap().expect("gate: a criterion");
+    assert_eq!(c.outcome, tod_store::outline::OUTCOME_FAIL, "gate without work");
+    assert!(crate::lost_work::is_work_criterion(&c.criterion), "gate: the work criterion");
+    // Not looked at where the claim is not made.
+    assert!(
+        crate::lost_work::gate_criterion(&fx.fleet, fx.node, "review", "pr").unwrap().is_none(),
+        "gate: not looked at out of review"
+    );
+    // Uncommitted work counts: it is in the branch's checkout.
+    std::fs::write(workspace.join("work"), "w").unwrap();
+    assert!(missing().is_none(), "gate: uncommitted work counts");
+    let c = crate::lost_work::gate_criterion(&fx.fleet, fx.node, "verifying", "review").unwrap().expect("gate: a criterion");
+    assert_eq!(c.outcome, tod_store::outline::OUTCOME_PASS, "gate with work");
 }

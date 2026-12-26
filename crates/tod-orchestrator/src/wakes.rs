@@ -798,9 +798,10 @@ mod tests {
         let poker = Arc::new(FakePoker::default());
         let wakes = Wakes::load(&dir, Box::new(poker.clone())).unwrap();
         let awake = Arc::new(Awake(Mutex::new(Vec::new())));
-        // Due 50 ms after the timer starts.
+        // Due soon after the timer starts, and late enough that a busy machine
+        // has started its thread while the wake is still pending.
         let start = now_ms();
-        wakes.put(wake("t", start + 50)).unwrap();
+        wakes.put(wake("t", start + 500)).unwrap();
         wakes.spawn_timer(Box::new(awake.clone())).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while poker.poked.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
@@ -913,7 +914,10 @@ mod tests {
         awake.tick(None, NOW + 1);
         awake.tick(None, NOW + 2);
         assert_eq!(*waker.disarmed.lock().unwrap(), 1, "removed once");
-        assert!(seen_eventually(&seen, 1).is_empty(), "nothing was held, so nothing to release");
+        // A release is sent from `tick` itself, so a short wait is enough to
+        // catch one sent wrongly (`seen_eventually` would sit out its deadline).
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(seen.lock().unwrap().is_empty(), "nothing was held, so nothing to release");
     }
 
     #[test]

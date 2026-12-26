@@ -38,53 +38,14 @@ fn stop(root: &Path) {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// One root through a daemon's whole life, with two daemon starts in all.
 #[test]
-fn starts_once_reuses_it_and_quits() {
-    let (root, _cleanup) = root("reuse");
-    let me = build("aaaa", 100);
-    let first = client::ensure_running_as(&root, &exe(), &me).unwrap();
-    assert!(first.started && !first.restarted);
-
-    // A second launch finds the one running.
-    let second = client::ensure_running_as(&root, &exe(), &me).unwrap();
-    assert!(!second.started && !second.restarted);
-    assert_eq!(first.info.pid, second.info.pid);
-    assert_eq!(first.info.token, second.info.token);
-
-    // It answers, and refuses a wrong token.
-    let mut connection = client::connect(&Paths::new(&root)).unwrap();
-    connection.request(Command::Ping).unwrap();
-    assert!(client::quit(&root).unwrap());
-    assert!(client::connect(&Paths::new(&root)).is_none());
-    assert!(!client::quit(&root).unwrap(), "nothing left to stop");
-}
-
-#[test]
-fn an_older_daemon_is_drained_and_replaced() {
-    let (root, _cleanup) = root("older");
-    let old = client::ensure_running_as(&root, &exe(), &build("old1", 100)).unwrap();
-    let new = client::ensure_running_as(&root, &exe(), &build("new1", 200)).unwrap();
-    assert!(new.restarted);
-    assert_ne!(old.info.pid, new.info.pid);
-    assert_eq!(new.info.stamp, "new1");
-}
-
-#[test]
-fn a_newer_daemon_is_left_alone() {
-    let (root, _cleanup) = root("newer");
-    let running = client::ensure_running_as(&root, &exe(), &build("new1", 200)).unwrap();
-    let err = client::ensure_running_as(&root, &exe(), &build("old1", 100)).unwrap_err();
-    let newer = err.downcast_ref::<DaemonNewer>().expect("DaemonNewer");
-    assert_eq!(newer.0.pid, running.info.pid);
-    // Still the same daemon, still answering.
-    let mut connection = client::connect(&Paths::new(&root)).unwrap();
-    connection.request(Command::Ping).unwrap();
-}
-
-#[test]
-fn a_stale_info_file_is_not_a_daemon() {
-    let (root, _cleanup) = root("stale");
+fn launches_start_reuse_keep_replace_and_quit_one_daemon() {
+    let (root, _cleanup) = root("life");
     let paths = Paths::new(&root);
+    let me = build("aaaa", 100);
+
+    // Step "stale info file": the file a dead daemon left is not a daemon.
     std::fs::create_dir_all(paths.dir()).unwrap();
     let stale = tod_agentd_client::Info {
         pid: 1,
@@ -95,16 +56,10 @@ fn a_stale_info_file_is_not_a_daemon() {
         protocol: tod_agentd_client::PROTOCOL,
     };
     std::fs::write(paths.info(), serde_json::to_vec(&stale).unwrap()).unwrap();
-    assert!(client::connect(&paths).is_none());
-    let started = client::ensure_running_as(&root, &exe(), &build("fresh", 300)).unwrap();
-    assert!(started.started);
-    assert_ne!(started.info.pid, 1);
-}
+    assert!(client::connect(&paths).is_none(), "stale info file: nothing answers");
 
-#[test]
-fn concurrent_launches_start_one_daemon() {
-    let (root, _cleanup) = root("race");
-    let me = build("race1", 100);
+    // Step "concurrent launches": four at once, over the stale file, start
+    // exactly one daemon.
     let handles: Vec<_> = (0..4)
         .map(|_| {
             let (root, me) = (root.clone(), me.clone());
@@ -113,6 +68,39 @@ fn concurrent_launches_start_one_daemon() {
         .collect();
     let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
     let pids: std::collections::HashSet<_> = results.iter().map(|r| r.info.pid).collect();
-    assert_eq!(pids.len(), 1, "{results:?}");
-    assert_eq!(results.iter().filter(|r| r.started).count(), 1);
+    assert_eq!(pids.len(), 1, "concurrent launches: one daemon: {results:?}");
+    assert_eq!(results.iter().filter(|r| r.started).count(), 1, "concurrent launches: one start: {results:?}");
+    assert!(results.iter().all(|r| !r.restarted), "concurrent launches: nothing replaced: {results:?}");
+    let first = results.iter().find(|r| r.started).unwrap().clone();
+    assert_ne!(first.info.pid, 1, "concurrent launches: not the stale file's daemon");
+
+    // Step "relaunch": the same build finds the one running, and it answers.
+    let second = client::ensure_running_as(&root, &exe(), &me).unwrap();
+    assert!(!second.started && !second.restarted, "relaunch: {second:?}");
+    assert_eq!(first.info.pid, second.info.pid, "relaunch: same daemon");
+    assert_eq!(first.info.token, second.info.token, "relaunch: same token");
+    let mut connection = client::connect(&paths).expect("relaunch: it answers");
+    connection.request(Command::Ping).expect("relaunch: ping");
+    drop(connection);
+
+    // Step "older build": a newer daemon is left alone.
+    let err = client::ensure_running_as(&root, &exe(), &build("old1", 50)).unwrap_err();
+    let newer = err.downcast_ref::<DaemonNewer>().expect("older build: DaemonNewer");
+    assert_eq!(newer.0.pid, first.info.pid, "older build: names the running daemon");
+    // Still the same daemon, still answering.
+    let mut connection = client::connect(&paths).expect("older build: still answering");
+    assert_eq!(connection.info.pid, first.info.pid, "older build: still the same daemon");
+    connection.request(Command::Ping).expect("older build: ping");
+    drop(connection);
+
+    // Step "newer build": the older daemon is drained and replaced.
+    let new = client::ensure_running_as(&root, &exe(), &build("new1", 200)).unwrap();
+    assert!(new.restarted, "newer build: {new:?}");
+    assert_ne!(first.info.pid, new.info.pid, "newer build: another process");
+    assert_eq!(new.info.stamp, "new1", "newer build: its stamp");
+
+    // Step "quit": stops it once; then there is nothing to stop.
+    assert!(client::quit(&root).unwrap(), "quit: stopped the daemon");
+    assert!(client::connect(&paths).is_none(), "quit: nothing answers");
+    assert!(!client::quit(&root).unwrap(), "quit: nothing left to stop");
 }

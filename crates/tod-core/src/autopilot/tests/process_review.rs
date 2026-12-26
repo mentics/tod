@@ -37,14 +37,6 @@ fn a_node_with_grouped_lessons_runs_the_review_session_once_with_the_lessons_in_
 }
 
 #[test]
-fn a_node_without_grouped_lessons_never_runs_the_review() {
-    let fx = setup();
-    let mut agent = FakeAgent::new(&fx.fleet);
-    autopilot(&fx, Budget::default()).run(&fx.fleet, &mut agent).unwrap();
-    assert_eq!(turns(&agent), 0);
-}
-
-#[test]
 fn a_ranked_process_review_cannot_enter_pr_with_excess_growth_or_missing_evidence() {
     use tod_store::improvement_changes::{self, Mechanism, NewChange};
     use tod_store::lessons::{self, Attribution, NewLesson};

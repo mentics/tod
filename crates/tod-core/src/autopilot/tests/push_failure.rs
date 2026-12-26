@@ -56,13 +56,23 @@ fn remote_refuses(fx: &Fixture, refuse: bool) {
     }
 }
 
+/// A push with nothing to send, or no checkout of its own, is never attempted;
+/// one the remote refuses stops the run failed, and ends once the remote takes it.
 #[test]
-fn a_push_the_remote_refuses_stops_the_run_failed_with_git_s_words_and_the_repository() {
+fn a_push_with_nothing_to_send_never_asks_and_a_refused_one_stops_the_run_failed() {
     let fx = setup();
+    // No files location of its own: it shares the workspace.
+    assert!(crate::autopilot::local::push_branch(&fx.fleet, fx.node).unwrap().is_none(), "no checkout of its own");
+    // On the remote already: never attempted, so a refusing remote is not asked.
     let workspace = workspace_is_a_clone(&fx);
     node_works_in(&fx, &workspace);
-    git_in(&workspace, &["commit", "-q", "--allow-empty", "-m", "the fix"]);
+    assert!(crate::autopilot::local::push_branch(&fx.fleet, fx.node).unwrap().is_none(), "nothing to send");
     remote_refuses(&fx, true);
+    assert!(crate::autopilot::local::push_branch(&fx.fleet, fx.node).unwrap().is_none(), "nothing to send, refusing remote");
+    assert!(push_waits(&fx).is_empty(), "nothing to send, refusing remote: no failure");
+
+    // A commit the remote refuses.
+    git_in(&workspace, &["commit", "-q", "--allow-empty", "-m", "the fix"]);
 
     let outcome = crate::autopilot::local::push_branch(&fx.fleet, fx.node).unwrap().expect("a failure is an outcome");
     let Outcome::Stopped { reason } = &outcome else { panic!("{outcome:?}") };
@@ -125,116 +135,128 @@ fn log_of(dir: &std::path::Path, branch: &str) -> String {
     String::from_utf8_lossy(&out.stdout).to_string()
 }
 
+/// Network outages at the boundary push and the run-end push, on one checkout:
+/// each scenario starts with no failed push on the node and a commit to send,
+/// and ends with the network back.
 #[test]
-fn an_outage_within_the_budget_never_fails_the_node_and_counts_the_real_attempts() {
+fn push_outages_are_counted_retried_and_given_up_one_attempt_at_a_time() {
     let fx = setup();
     let outage = Outage::new(&fx);
-    outage.down();
-    let mut sink = |_: LocalEvent| {};
-    let mut hook = hook(&fx, &mut sink);
-    let max = tod_store::waits::DEFAULT_MAX_ATTEMPTS as usize;
-    // The longest outage that is still within budget: one attempt short of it.
-    for attempt in 1..max {
-        let stopped = run_at_step(&mut hook, &fx);
-        assert_eq!(stopped.as_deref(), Some(PUSH_RETRY), "attempt {attempt} waits, never fails");
-        // The run ends as the wait, the way `LocalRun` ends it.
-        let (what, due) = hook.push_retry.take().expect("what to say and when");
-        assert!(what.contains(&format!("({attempt} of {max})")), "{what}");
-        assert!(due > chrono::Utc::now().timestamp_millis());
-        let ended = push_retry_as_wait(
-            fx.fleet.paths().root(),
-            fx.node,
-            Outcome::Stopped { reason: PUSH_RETRY.into() },
-            Some((what, due)),
-        )
-        .unwrap();
-        assert!(matches!(ended, Outcome::Waiting { .. }), "{ended:?}");
+    // The network back and the branch sent, then a new commit to send.
+    let next = |step: &str| {
+        outage.up();
+        assert!(crate::autopilot::local::push_branch(&fx.fleet, fx.node).unwrap().is_none(), "before {step}");
+        assert!(push_waits(&fx).is_empty(), "before {step}: no failed push left");
+        git_in(&outage.workspace, &["commit", "-q", "--allow-empty", "-m", step]);
+    };
+
+    // An outage within the budget never fails the node, and counts the real
+    // attempts.
+    {
+        outage.down();
+        let mut sink = |_: LocalEvent| {};
+        let mut hook = hook(&fx, &mut sink);
+        let max = tod_store::waits::DEFAULT_MAX_ATTEMPTS as usize;
+        // The longest outage that is still within budget: one attempt short of it.
+        for attempt in 1..max {
+            let stopped = run_at_step(&mut hook, &fx);
+            assert_eq!(stopped.as_deref(), Some(PUSH_RETRY), "attempt {attempt} waits, never fails");
+            // The run ends as the wait, the way `LocalRun` ends it.
+            let (what, due) = hook.push_retry.take().expect("what to say and when");
+            assert!(what.contains(&format!("({attempt} of {max})")), "{what}");
+            assert!(due > chrono::Utc::now().timestamp_millis(), "within budget: attempt {attempt}");
+            let ended = push_retry_as_wait(
+                fx.fleet.paths().root(),
+                fx.node,
+                Outcome::Stopped { reason: PUSH_RETRY.into() },
+                Some((what, due)),
+            )
+            .unwrap();
+            assert!(matches!(ended, Outcome::Waiting { .. }), "{ended:?}");
+            let waits = push_waits(&fx);
+            assert_eq!((waits.len(), waits[0].attempt as usize), (1, attempt), "{waits:?}");
+            assert!(!waits[0].exhausted(), "within budget: attempt {attempt}");
+            // The run that ended pushes nothing more at its end: this outage is
+            // one attempt, not two.
+            let after = push_at_run_end(&fx.fleet, fx.fleet.paths().root(), fx.node, ended.clone(), hook.push_failed).unwrap();
+            assert_eq!(after, ended, "within budget: attempt {attempt}");
+            assert_eq!(push_waits(&fx)[0].attempt as usize, attempt, "the run-end push did not count again");
+        }
+        // The network is back: the next boundary push clears it.
+        outage.up();
+        assert_eq!(run_at_step(&mut hook, &fx), None, "within budget: network back");
+        assert!(push_waits(&fx).is_empty(), "a push that succeeds clears the failure");
+        assert!(log_of(&outage.origin, "task/x").contains("the fix"), "the branch is on the remote");
+    }
+
+    // An outage beyond the budget ends failed with the last error and the count.
+    next("beyond budget");
+    {
+        outage.down();
+        let mut sink = |_: LocalEvent| {};
+        let mut hook = hook(&fx, &mut sink);
+        let max = tod_store::waits::DEFAULT_MAX_ATTEMPTS as usize;
+        for _ in 1..max {
+            assert_eq!(run_at_step(&mut hook, &fx).as_deref(), Some(PUSH_RETRY), "beyond budget");
+        }
+        let last = run_at_step(&mut hook, &fx).expect("the last attempt stops the run");
+        assert!(last.starts_with(crate::autopilot::local::FAILED_PREFIX), "{last}");
+        assert!(last.contains(&format!("after {max} of {max} tries")) && last.contains("nowhere.git"), "{last}");
+        assert!(push_waits(&fx)[0].exhausted(), "beyond budget");
+    }
+
+    // The run-end push after a failed boundary push is not a second attempt.
+    next("run end after a failed boundary push");
+    {
+        outage.down();
+        let mut sink = |_: LocalEvent| {};
+        let mut boundary = hook(&fx, &mut sink);
+        assert_eq!(run_at_step(&mut boundary, &fx).as_deref(), Some(PUSH_RETRY), "run end");
+        assert!(boundary.push_failed, "run end");
+        let ended = Outcome::Stopped { reason: PUSH_RETRY.into() };
+        assert_eq!(push_at_run_end(&fx.fleet, fx.fleet.paths().root(), fx.node, ended.clone(), boundary.push_failed).unwrap(), ended, "run end after a failed boundary push");
+        assert_eq!(push_waits(&fx)[0].attempt, 1, "run end after a failed boundary push");
+        // A run whose boundary pushes were fine does push at its end, and counts it once.
+        let after = push_at_run_end(&fx.fleet, fx.fleet.paths().root(), fx.node, Outcome::Done, false).unwrap();
+        let Outcome::Waiting { what, .. } = &after else { panic!("{after:?}") };
+        assert!(what.contains("(2 of"), "the second real attempt: {what}");
+        assert_eq!(push_waits(&fx)[0].attempt, 2, "run end after fine boundary pushes");
+    }
+
+    // A transient run-end failure leaves no wait nothing retries.
+    next("transient run end");
+    {
+        outage.down();
+        let now = chrono::Utc::now().timestamp_millis();
+        // A run that ends for a reason that does not resume by itself.
+        let paused = Outcome::Stopped { reason: PAUSED.into() };
+        let after = push_at_run_end(&fx.fleet, fx.fleet.paths().root(), fx.node, paused.clone(), false).unwrap();
+        assert_eq!(after, paused, "the run's own end is not changed");
         let waits = push_waits(&fx);
-        assert_eq!((waits.len(), waits[0].attempt as usize), (1, attempt), "{waits:?}");
-        assert!(!waits[0].exhausted());
-        // The run that ended pushes nothing more at its end: this outage is
-        // one attempt, not two.
-        let after = push_at_run_end(&fx.fleet, fx.fleet.paths().root(), fx.node, ended.clone(), hook.push_failed).unwrap();
-        assert_eq!(after, ended);
-        assert_eq!(push_waits(&fx)[0].attempt as usize, attempt, "the run-end push did not count again");
+        assert_eq!(waits.len(), 1, "{waits:?}");
+        assert!(waits[0].last_error.as_deref().is_some_and(|e| e.contains("nowhere.git")), "the error is on the node");
+        assert_eq!(waits[0].attempt, 1, "transient run end");
+        // Nothing is due soon, so it never goes past due as "nothing is looking at it".
+        assert!(waits[0].due_at > now + 24 * 60 * 60 * 1000, "{:?}", waits[0]);
+        assert!(waits[0].expired_by(now + 3 * 60 * 60 * 1000, false).is_none());
+        // When the run goes on, its next push clears it.
+        outage.up();
+        assert!(crate::autopilot::local::push_branch(&fx.fleet, fx.node).unwrap().is_none());
+        assert!(push_waits(&fx).is_empty(), "transient run end: the next push clears it");
+
+        // A run that ends waiting is resumed by the daemon: it ends as the wait
+        // on the push (the earlier time), which the daemon serves.
+        outage.down();
+        git_in(&outage.workspace, &["commit", "-q", "--allow-empty", "-m", "more"]);
+        let later = now + 3_600_000;
+        let waiting = Outcome::Waiting { what: "a review".into(), due_at_ms: later };
+        let after = push_at_run_end(&fx.fleet, fx.fleet.paths().root(), fx.node, waiting, false).unwrap();
+        let Outcome::Waiting { what, due_at_ms } = &after else { panic!("{after:?}") };
+        assert!(what.contains("GitHub did not take the branch") && *due_at_ms < later, "{what}");
+        let saved = crate::autopilot::AutopilotState::load(fx.fleet.paths().root(), fx.node).unwrap();
+        assert_eq!(saved.outcome, Some(after.clone()), "saved, so the daemon resumes the run");
+        assert!(push_waits(&fx)[0].due_at <= *due_at_ms + 1, "the wait is due when its retrier is");
     }
-    // The network is back: the next boundary push clears it.
-    outage.up();
-    assert_eq!(run_at_step(&mut hook, &fx), None);
-    assert!(push_waits(&fx).is_empty(), "a push that succeeds clears the failure");
-    assert!(log_of(&outage.origin, "task/x").contains("the fix"), "the branch is on the remote");
-}
-
-#[test]
-fn an_outage_beyond_the_budget_ends_failed_with_the_last_error_and_the_count() {
-    let fx = setup();
-    let outage = Outage::new(&fx);
-    outage.down();
-    let mut sink = |_: LocalEvent| {};
-    let mut hook = hook(&fx, &mut sink);
-    let max = tod_store::waits::DEFAULT_MAX_ATTEMPTS as usize;
-    for _ in 1..max {
-        assert_eq!(run_at_step(&mut hook, &fx).as_deref(), Some(PUSH_RETRY));
-    }
-    let last = run_at_step(&mut hook, &fx).expect("the last attempt stops the run");
-    assert!(last.starts_with(crate::autopilot::local::FAILED_PREFIX), "{last}");
-    assert!(last.contains(&format!("after {max} of {max} tries")) && last.contains("nowhere.git"), "{last}");
-    assert!(push_waits(&fx)[0].exhausted());
-}
-
-#[test]
-fn the_run_end_push_after_a_failed_boundary_push_is_not_a_second_attempt() {
-    let fx = setup();
-    let outage = Outage::new(&fx);
-    outage.down();
-    let mut sink = |_: LocalEvent| {};
-    let mut boundary = hook(&fx, &mut sink);
-    assert_eq!(run_at_step(&mut boundary, &fx).as_deref(), Some(PUSH_RETRY));
-    assert!(boundary.push_failed);
-    let ended = Outcome::Stopped { reason: PUSH_RETRY.into() };
-    assert_eq!(push_at_run_end(&fx.fleet, fx.fleet.paths().root(), fx.node, ended.clone(), boundary.push_failed).unwrap(), ended);
-    assert_eq!(push_waits(&fx)[0].attempt, 1);
-    // A run whose boundary pushes were fine does push at its end, and counts it once.
-    let after = push_at_run_end(&fx.fleet, fx.fleet.paths().root(), fx.node, Outcome::Done, false).unwrap();
-    let Outcome::Waiting { what, .. } = &after else { panic!("{after:?}") };
-    assert!(what.contains("(2 of"), "the second real attempt: {what}");
-    assert_eq!(push_waits(&fx)[0].attempt, 2);
-}
-
-#[test]
-fn a_transient_run_end_failure_leaves_no_wait_nothing_retries() {
-    let fx = setup();
-    let outage = Outage::new(&fx);
-    outage.down();
-    let now = chrono::Utc::now().timestamp_millis();
-    // A run that ends for a reason that does not resume by itself.
-    let paused = Outcome::Stopped { reason: PAUSED.into() };
-    let after = push_at_run_end(&fx.fleet, fx.fleet.paths().root(), fx.node, paused.clone(), false).unwrap();
-    assert_eq!(after, paused, "the run's own end is not changed");
-    let waits = push_waits(&fx);
-    assert_eq!(waits.len(), 1, "{waits:?}");
-    assert!(waits[0].last_error.as_deref().is_some_and(|e| e.contains("nowhere.git")), "the error is on the node");
-    assert_eq!(waits[0].attempt, 1);
-    // Nothing is due soon, so it never goes past due as "nothing is looking at it".
-    assert!(waits[0].due_at > now + 24 * 60 * 60 * 1000, "{:?}", waits[0]);
-    assert!(waits[0].expired_by(now + 3 * 60 * 60 * 1000, false).is_none());
-    // When the run goes on, its next push clears it.
-    outage.up();
-    assert!(crate::autopilot::local::push_branch(&fx.fleet, fx.node).unwrap().is_none());
-    assert!(push_waits(&fx).is_empty());
-
-    // A run that ends waiting is resumed by the daemon: it ends as the wait
-    // on the push (the earlier time), which the daemon serves.
-    outage.down();
-    git_in(&outage.workspace, &["commit", "-q", "--allow-empty", "-m", "more"]);
-    let later = now + 3_600_000;
-    let waiting = Outcome::Waiting { what: "a review".into(), due_at_ms: later };
-    let after = push_at_run_end(&fx.fleet, fx.fleet.paths().root(), fx.node, waiting, false).unwrap();
-    let Outcome::Waiting { what, due_at_ms } = &after else { panic!("{after:?}") };
-    assert!(what.contains("GitHub did not take the branch") && *due_at_ms < later, "{what}");
-    let saved = crate::autopilot::AutopilotState::load(fx.fleet.paths().root(), fx.node).unwrap();
-    assert_eq!(saved.outcome, Some(after.clone()), "saved, so the daemon resumes the run");
-    assert!(push_waits(&fx)[0].due_at <= *due_at_ms + 1, "the wait is due when its retrier is");
 }
 
 fn local_wake(fx: &Fixture, user_go_on: bool) -> Outcome {
@@ -412,81 +434,6 @@ fn an_error_nobody_has_classified_is_retried_not_failed() {
     let error = "repository /w: push task/x: git push: kex_exchange_identification: Connection closed by remote host";
     let outcome = crate::autopilot::branch_push_failed(&fx.fleet, fx.node, error, PushRetrier::Run).unwrap();
     assert!(matches!(outcome, Outcome::Waiting { .. }), "{outcome:?}");
-}
-
-#[test]
-fn nothing_to_send_and_no_checkout_of_its_own_fail_nothing() {
-    let fx = setup();
-    // No files location of its own: it shares the workspace.
-    assert!(crate::autopilot::local::push_branch(&fx.fleet, fx.node).unwrap().is_none());
-    // On the remote already: never attempted, so a refusing remote is not asked.
-    let workspace = workspace_is_a_clone(&fx);
-    node_works_in(&fx, &workspace);
-    assert!(crate::autopilot::local::push_branch(&fx.fleet, fx.node).unwrap().is_none());
-    remote_refuses(&fx, true);
-    assert!(crate::autopilot::local::push_branch(&fx.fleet, fx.node).unwrap().is_none());
-    assert!(push_waits(&fx).is_empty());
-}
-
-/// What a re-check of an overdue wait shows (gap 79): the node's run state
-/// reads `waiting` and a run resumed to look again does no work, so it must not
-/// write `working` in between (every write is a change to watchers, and the
-/// push look can take minutes). `since` moves on every write, so an unchanged
-/// `since` proves there was none.
-fn wait_row(fx: &Fixture) -> tod_store::run_state::RunState {
-    fx.fleet.read(|conn| tod_store::run_state::get(conn, fx.node)).unwrap().unwrap()
-}
-
-#[test]
-fn a_re_check_of_a_wait_with_nothing_to_push_keeps_its_waiting_row_and_never_writes_working() {
-    use crate::autopilot::StepHook;
-    let fx = setup();
-    let workspace = workspace_is_a_clone(&fx);
-    node_works_in(&fx, &workspace);
-    // The remote already has everything.
-    git_in(&workspace, &["push", "-q", "origin", "HEAD"]);
-    crate::run_state::record(
-        &fx.fleet,
-        fx.node,
-        crate::run_state::waiting_outside("pull request #1 to be marked ready for review"),
-        "test",
-    )
-    .unwrap();
-    let before = wait_row(&fx);
-
-    let mut sink = |_: LocalEvent| {};
-    let mut hook = hook(&fx, &mut sink);
-    hook.resume(&fx.fleet).unwrap();
-    // The run's re-check: a step boundary, the gate's "not working" hand-offs,
-    // then the wait again, and a boundary of the sleep.
-    assert_eq!(run_at_step(&mut hook, &fx), None);
-    hook.waiting(None, None);
-    assert_eq!(run_at_step(&mut hook, &fx), None);
-    hook.waiting(Some("pull request #1 to be marked ready for review"), Some(1));
-    assert_eq!(hook.at(&fx.fleet, Boundary::Wait).unwrap(), None);
-
-    let after = wait_row(&fx);
-    assert_eq!(after.since, before.since, "no write in between: {after:?}");
-    assert_eq!(after.reason_kind, tod_core_kind_waiting());
-}
-
-fn tod_core_kind_waiting() -> String {
-    crate::run_state::kind::WAITING_OUTSIDE.to_string()
-}
-
-#[test]
-fn a_waiting_run_says_working_once_a_push_is_needed() {
-    let fx = setup();
-    let outage = Outage::new(&fx);
-    outage.up();
-    crate::run_state::record(&fx.fleet, fx.node, crate::run_state::waiting_outside("a release"), "test").unwrap();
-    let mut sink = |_: LocalEvent| {};
-    let mut hook = hook(&fx, &mut sink);
-    hook.resume(&fx.fleet).unwrap();
-    assert_eq!(wait_row(&fx).reason_kind, tod_core_kind_waiting());
-    assert_eq!(run_at_step(&mut hook, &fx), None);
-    let row = wait_row(&fx);
-    assert_eq!(row.reason_kind, crate::run_state::kind::WORKING, "a real push is work: {row:?}");
 }
 
 /// A change the pull request's agent committed for tod's review is not

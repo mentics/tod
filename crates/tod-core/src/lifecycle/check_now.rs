@@ -337,13 +337,22 @@ mod tests {
         assert_eq!(run_row(&fx).reason_kind, kind::CHECKS_UNFIXED);
         retire_all_criteria(&fx);
         let found = check_now(&fx.fleet, fx.node, &fx.root).unwrap();
-        assert_eq!(found.advanced, Some("design"));
+        assert!(found.gate.clear(), "from proposed: {found:?}");
+        assert_eq!(found.advanced, Some("design"), "from proposed");
+        assert_eq!(found.github, None, "from proposed");
+        assert_eq!(current_state(&fx.fleet, fx.node).unwrap(), "design", "from proposed");
         let row = run_row(&fx);
         assert_eq!(row.reason_kind, kind::CHECKED);
         assert_eq!(row.phase, tod_store::run_state::Phase::Stopped, "a check never starts a run");
         assert!(row.reason_text.contains("moved to design"), "{}", row.reason_text);
+    
+        // A clear gate in a state that does not wait on GitHub advances with
+        // no hold and no GitHub read (`design` to its next state).
+        let found = check_now(&fx.fleet, fx.node, &fx.root).unwrap();
+        assert!(found.gate.clear(), "from design: {found:?}");
+        assert!(found.advanced.is_some(), "from design: {found:?}");
+        assert_eq!((found.held, found.github), (None, None), "from design");
     }
-
     /// Gap 164: a gate failure the world can fix is found clear by the
     /// daemon's own re-check, which moves the node on and says so.
     #[test]
@@ -381,18 +390,6 @@ mod tests {
         stop_with(&fx, crate::autopilot::NeedsHuman::AgentFailed { error: "not signed in".into() });
         check_now(&fx.fleet, fx.node, &fx.root).unwrap();
         assert_eq!(run_row(&fx).reason_kind, kind::FAILED);
-    }
-
-    #[test]
-    fn a_clear_gate_advances_the_node() {
-        let fx = fixture();
-        enable_lifecycle(&fx, "proposed");
-        retire_all_criteria(&fx);
-        let found = check_now(&fx.fleet, fx.node, &fx.root).unwrap();
-        assert!(found.gate.clear());
-        assert_eq!(found.advanced, Some("design"));
-        assert_eq!(found.github, None);
-        assert_eq!(current_state(&fx.fleet, fx.node).unwrap(), "design");
     }
 
     #[test]
@@ -440,8 +437,12 @@ mod tests {
         drop(lease);
     }
 
+    /// `pr_draft` with a clear gate, one pull request through its life: a
+    /// draft, review feedback (for the agent), an open decision (for the
+    /// user), and only then ready for review, which moves the node on to
+    /// `pr_review` as the autopilot's gate step would.
     #[test]
-    fn pr_draft_with_a_waiting_feed_records_the_wait() {
+    fn a_clear_gate_in_pr_draft_waits_holds_and_then_advances_to_pr_review() {
         let fx = fixture();
         fx.fleet
             .enqueue_outline(OutlineMutation::EnableCapabilities {
@@ -466,13 +467,36 @@ mod tests {
         let found = check_now(&fx.fleet, fx.node, &fx.root).unwrap();
         // A draft is not ready for review: the node stays, and the wait on
         // the pull request is recorded.
-        assert!(found.gate.clear(), "{found:?}");
+        assert!(found.gate.clear(), "draft: {found:?}");
         assert!(found.advanced.is_none(), "a draft must not pass its gate: {found:?}");
-        assert!(found.held.as_deref().is_some_and(|h| h.contains("marked ready")), "{:?}", found.held);
-        assert_eq!(current_state(&fx.fleet, fx.node).unwrap(), "pr_draft");
-        assert!(matches!(found.github, Some(GithubCheck::Waiting { .. })), "{:?}", found.github);
-        assert_eq!(pending_specs(&fx), ["github:pr:42:ready_for_review"]);
+        assert!(found.held.as_deref().is_some_and(|h| h.contains("marked ready")), "draft: {:?}", found.held);
+        assert_eq!(current_state(&fx.fleet, fx.node).unwrap(), "pr_draft", "draft");
+        assert!(matches!(found.github, Some(GithubCheck::Waiting { .. })), "draft: {:?}", found.github);
+        assert_eq!(pending_specs(&fx), ["github:pr:42:ready_for_review"], "draft");
+    
+        // Review feedback is for the agent: the clear gate is not advanced past it.
+        crate::pr_readiness::set_feed_override(Some(Arc::new(Ready(vec![open_thread()]))));
+        let found = check_now(&fx.fleet, fx.node, &fx.root).unwrap();
+        assert!(found.gate.clear() && found.advanced.is_none(), "feedback: {found:?}");
+        assert!(found.held.as_deref().is_some_and(|h| h.contains("needs the agent")), "feedback: {:?}", found.held);
+        assert!(matches!(found.github, Some(GithubCheck::Feedback { .. })), "feedback: {:?}", found.github);
+
+        // So is an open decision.
+        crate::pr_readiness::set_feed_override(Some(Arc::new(Ready(Vec::new()))));
+        ask_a_decision(&fx);
+        let found = check_now(&fx.fleet, fx.node, &fx.root).unwrap();
+        assert!(found.gate.clear() && found.advanced.is_none(), "open decision: {found:?}");
+        assert!(found.held.as_deref().is_some_and(|h| h.contains("decision")), "open decision: {:?}", found.held);
+        assert_eq!(current_state(&fx.fleet, fx.node).unwrap(), "pr_draft", "open decision");
+
+        // Ready for review and nothing open: the node moves on.
+        answer_pending(&fx);
+        let found = check_now(&fx.fleet, fx.node, &fx.root).unwrap();
         crate::pr_readiness::set_feed_override(None);
+        assert!(found.gate.clear(), "ready: {found:?}");
+        assert_eq!(found.held, None, "ready: {found:?}");
+        assert_eq!(found.advanced, Some("pr_review"), "ready: {found:?}");
+        assert_eq!(current_state(&fx.fleet, fx.node).unwrap(), "pr_review", "ready");
     }
 
     /// A feed that cannot find the pull request (a token that cannot see its repository).
@@ -694,45 +718,24 @@ mod tests {
             .unwrap();
     }
 
-    /// `pr_draft`, gate clear, the pull request ready for review: the node
-    /// moves on to `pr_review`, as the autopilot's gate step would.
-    #[test]
-    fn a_clear_gate_in_pr_draft_advances_once_the_pull_request_is_ready() {
-        let fx = fixture();
-        link_pr(&fx);
-        enable_lifecycle(&fx, "pr_draft");
-        retire_all_criteria(&fx);
-        crate::pr_readiness::set_feed_override(Some(Arc::new(Ready(Vec::new()))));
-        let found = check_now(&fx.fleet, fx.node, &fx.root).unwrap();
-        crate::pr_readiness::set_feed_override(None);
-        assert!(found.gate.clear(), "{found:?}");
-        assert_eq!(found.held, None, "{found:?}");
-        assert_eq!(found.advanced, Some("pr_review"), "{found:?}");
-        assert_eq!(current_state(&fx.fleet, fx.node).unwrap(), "pr_review");
-    }
-
-    /// The other hold rules of `pr_draft`: review feedback is for the agent,
-    /// and an open decision is for the user; the clear gate is not advanced
-    /// past either.
-    #[test]
-    fn a_clear_gate_in_pr_draft_is_held_by_feedback_and_by_an_open_decision() {
-        let fx = fixture();
-        link_pr(&fx);
-        enable_lifecycle(&fx, "pr_draft");
-        retire_all_criteria(&fx);
-        crate::pr_readiness::set_feed_override(Some(Arc::new(Ready(vec![open_thread()]))));
-        let found = check_now(&fx.fleet, fx.node, &fx.root).unwrap();
-        assert!(found.gate.clear() && found.advanced.is_none(), "{found:?}");
-        assert!(found.held.as_deref().is_some_and(|h| h.contains("needs the agent")), "{:?}", found.held);
-        assert!(matches!(found.github, Some(GithubCheck::Feedback { .. })), "{:?}", found.github);
-
-        crate::pr_readiness::set_feed_override(Some(Arc::new(Ready(Vec::new()))));
-        ask_a_decision(&fx);
-        let found = check_now(&fx.fleet, fx.node, &fx.root).unwrap();
-        crate::pr_readiness::set_feed_override(None);
-        assert!(found.gate.clear() && found.advanced.is_none(), "{found:?}");
-        assert!(found.held.as_deref().is_some_and(|h| h.contains("decision")), "{:?}", found.held);
-        assert_eq!(current_state(&fx.fleet, fx.node).unwrap(), "pr_draft");
+    /// Answer every pending decision on the node.
+    fn answer_pending(fx: &Fixture) {
+        let pending = fx
+            .fleet
+            .read(|conn| Ok(tod_store::decisions::DecisionRepo::new(conn).list_pending_for_node(fx.node)?))
+            .unwrap();
+        for decision in pending {
+            fx.fleet
+                .interview(
+                    tod_store::interview::ACTOR_USER,
+                    tod_store::interview::InterviewCommand::AnswerDecision {
+                        decision_id: decision.id,
+                        option: Some(1),
+                        text: None,
+                    },
+                )
+                .unwrap();
+        }
     }
 
     /// `pr_review` reads GitHub only after it advances (`approved` waits on
@@ -752,40 +755,12 @@ mod tests {
         assert_eq!(current_state(&fx.fleet, fx.node).unwrap(), "pr_review");
 
         // Answered: the next check goes on.
-        let pending = fx
-            .fleet
-            .read(|conn| Ok(tod_store::decisions::DecisionRepo::new(conn).list_pending_for_node(fx.node)?))
-            .unwrap();
-        for decision in pending {
-            fx.fleet
-                .interview(
-                    tod_store::interview::ACTOR_USER,
-                    tod_store::interview::InterviewCommand::AnswerDecision {
-                        decision_id: decision.id,
-                        option: Some(1),
-                        text: None,
-                    },
-                )
-                .unwrap();
-        }
+        answer_pending(&fx);
         let found = check_now(&fx.fleet, fx.node, &fx.root).unwrap();
         crate::pr_readiness::set_feed_override(None);
         assert_eq!(found.advanced, Some("approved"), "{found:?}");
         assert_eq!(current_state(&fx.fleet, fx.node).unwrap(), "approved");
         assert!(found.github.is_some(), "`approved` waits on GitHub, which is read after the move");
-    }
-
-    /// A clear gate in a state that does not wait on GitHub advances with no
-    /// hold and no GitHub read (`design` → its next state).
-    #[test]
-    fn a_clear_gate_elsewhere_advances_with_no_github_read() {
-        let fx = fixture();
-        enable_lifecycle(&fx, "design");
-        retire_all_criteria(&fx);
-        let found = check_now(&fx.fleet, fx.node, &fx.root).unwrap();
-        assert!(found.gate.clear());
-        assert!(found.advanced.is_some(), "{found:?}");
-        assert_eq!((found.held, found.github), (None, None));
     }
 
     /// A pull request merged on GitHub with tod's review never having run.
@@ -857,21 +832,27 @@ mod tests {
         assert_eq!(found.advanced, Some("pr_review"), "{found:?}");
     }
 
-    /// A paused node is moved to `merged` as a fact, with no agent, and stays
-    /// paused (its run row is the user's pause still).
+    /// A paused node: an open pull request is not a merge, so it stays where
+    /// it is; merged on GitHub, it is moved to `merged` as a fact, with no
+    /// agent, and stays paused (its run row is the user's pause still).
     #[test]
-    fn a_paused_node_whose_pull_request_was_merged_is_moved_on_and_stays_paused() {
+    fn a_paused_node_is_moved_on_only_once_its_pull_request_is_merged_and_stays_paused() {
         let fx = fixture();
         link_pr(&fx);
         enable_lifecycle(&fx, "pr_draft");
-        include_review_steps(&fx);
         pause(&fx);
+        crate::pr_readiness::set_feed_override(Some(Arc::new(Ready(Vec::new()))));
+        let entered = settle_merged_prs(&fx.fleet, fx.node, &fx.root);
+        assert!(entered.unwrap().is_empty(), "open pull request");
+        assert_eq!(current_state(&fx.fleet, fx.node).unwrap(), "pr_draft", "open pull request");
+
+        include_review_steps(&fx);
         crate::pr_readiness::set_feed_override(Some(Arc::new(Merged)));
         let entered = settle_merged_prs(&fx.fleet, fx.node, &fx.root);
         crate::pr_readiness::set_feed_override(None);
-        assert_eq!(entered.unwrap(), vec!["pr_review", "approved", "merged"]);
-        assert_eq!(current_state(&fx.fleet, fx.node).unwrap(), "merged");
-        assert_eq!(run_row(&fx).reason_kind, crate::run_state::kind::PAUSED);
+        assert_eq!(entered.unwrap(), vec!["pr_review", "approved", "merged"], "merged");
+        assert_eq!(current_state(&fx.fleet, fx.node).unwrap(), "merged", "merged");
+        assert_eq!(run_row(&fx).reason_kind, crate::run_state::kind::PAUSED, "merged");
     }
 
     /// The same from `pr`, where nothing was certified: no agent is needed for
@@ -899,20 +880,6 @@ mod tests {
         crate::pr_readiness::set_feed_override(None);
         assert_eq!(entered.unwrap(), vec!["pr_draft", "pr_review", "approved", "merged"]);
         assert!(crate::run_state::stopped_pr_nodes(&fx.fleet).unwrap().is_empty());
-    }
-
-    /// An open pull request is not a merge: a paused node stays where it is.
-    #[test]
-    fn a_paused_node_whose_pull_request_is_open_is_left_alone() {
-        let fx = fixture();
-        link_pr(&fx);
-        enable_lifecycle(&fx, "pr_draft");
-        pause(&fx);
-        crate::pr_readiness::set_feed_override(Some(Arc::new(Ready(Vec::new()))));
-        let entered = settle_merged_prs(&fx.fleet, fx.node, &fx.root);
-        crate::pr_readiness::set_feed_override(None);
-        assert!(entered.unwrap().is_empty());
-        assert_eq!(current_state(&fx.fleet, fx.node).unwrap(), "pr_draft");
     }
 
     #[test]

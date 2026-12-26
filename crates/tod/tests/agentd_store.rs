@@ -22,7 +22,8 @@ fn root(name: &str) -> PathBuf {
 
 /// [`root`] with its database already made (a copy under nextest), so the
 /// daemon does not spend seconds of CPU on every migration first.
-/// `a_client_writes_through_the_daemon_and_reads_it_back` has it make its own.
+/// `one_client_session_writes_reads_undoes_and_redoes_through_the_daemon` has it
+/// make its own.
 fn root_with_db(name: &str) -> PathBuf {
     let dir = root(name);
     drop(tod_store::fleet::schema::open_writer_connection(&dir.join("tod.db")).unwrap());
@@ -46,136 +47,168 @@ fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
     panic!("timed out waiting for {what}");
 }
 
+/// One client on one daemon, which makes its own database.
 #[test]
-fn a_client_writes_through_the_daemon_and_reads_it_back() {
-    let root = root("roundtrip");
+fn one_client_session_writes_reads_undoes_and_redoes_through_the_daemon() {
+    let root = root("session");
     let store = remote::open_store(&root, Some(&exe())).unwrap();
-    assert!(store.is_client());
+    assert!(store.is_client(), "round trip: a client");
 
-    let id = uuid::Uuid::new_v4().to_string();
-    store
-        .enqueue(FleetMutation::InsertTask { task: FleetTask::new(&id, "Through the daemon", "through") })
-        .unwrap();
-    store.writer().flush().unwrap();
+    let title = |store: &tod_store::fleet::FleetStore, id: &str| {
+        store.list_tasks().unwrap().into_iter().find(|t| t.id == id).map(|t| t.title)
+    };
+    let newest = || store.command_log().lock().unwrap().summaries();
+    let insert = |name: &str, slug: &str| {
+        let id = uuid::Uuid::new_v4().to_string();
+        store.enqueue(FleetMutation::InsertTask { task: FleetTask::new(&id, name, slug) }).unwrap();
+        store.writer().flush().unwrap();
+        id
+    };
+    let rename = |id: &str, to: &str| {
+        store.enqueue(FleetMutation::UpdateTaskTitle { id: id.to_string(), title: to.into() }).unwrap();
+        store.writer().flush().unwrap();
+    };
 
-    // The daemon announces the commit; the client's projection follows.
-    wait_for("the task to appear in the client's projection", || {
+    // Step "round trip": a write lands in the daemon's database. The daemon
+    // announces the commit; the client's projection follows.
+    let id = insert("Through the daemon", "through");
+    wait_for("round trip: the task to appear in the client's projection", || {
         store.list_tasks().map(|tasks| tasks.iter().any(|t| t.id == id)).unwrap_or(false)
     });
 
     // Another client sees the same store.
     let other = remote::open_store(&root, Some(&exe())).unwrap();
-    wait_for("a second client to see it", || {
+    wait_for("round trip: a second client to see it", || {
         other.list_tasks().map(|tasks| tasks.iter().any(|t| t.id == id)).unwrap_or(false)
     });
     drop(other);
-    drop(store);
-    stop(&root);
-}
 
-#[test]
-fn undo_goes_through_the_daemon() {
-    let root = root_with_db("undo");
-    let store = remote::open_store(&root, Some(&exe())).unwrap();
-    let id = uuid::Uuid::new_v4().to_string();
-    store
-        .enqueue(FleetMutation::InsertTask { task: FleetTask::new(&id, "Undone", "undone") })
-        .unwrap();
-    store.writer().flush().unwrap();
-    store
-        .enqueue(FleetMutation::UpdateTaskTitle { id: id.clone(), title: "Renamed".into() })
-        .unwrap();
-    store.writer().flush().unwrap();
-    let label = store.undo_last().unwrap();
-    assert!(label.is_some(), "the rename is the user's, so it can be undone");
-    wait_for("the title to go back", || {
-        store
-            .list_tasks()
-            .map(|tasks| tasks.iter().any(|t| t.id == id && t.title == "Undone"))
-            .unwrap_or(false)
-    });
-    drop(store);
-    stop(&root);
-}
-
-#[test]
-fn redo_and_undo_of_one_entry_go_through_the_daemon_and_the_client_sees_both_stacks() {
-    let root = root_with_db("redo");
-    let store = remote::open_store(&root, Some(&exe())).unwrap();
-    let id = uuid::Uuid::new_v4().to_string();
-    store
-        .enqueue(FleetMutation::InsertTask { task: FleetTask::new(&id, "First", "first") })
-        .unwrap();
-    store.writer().flush().unwrap();
-    store
-        .enqueue(FleetMutation::UpdateTaskTitle { id: id.clone(), title: "Before".into() })
-        .unwrap();
-    store.writer().flush().unwrap();
-    store
-        .enqueue(FleetMutation::UpdateTaskTitle { id: id.clone(), title: "After".into() })
-        .unwrap();
-    store.writer().flush().unwrap();
-    let title = |store: &tod_store::fleet::FleetStore| {
-        store.list_tasks().unwrap().into_iter().find(|t| t.id == id).map(|t| t.title)
-    };
-    let newest = || store.command_log().lock().unwrap().summaries();
-    wait_for("the client to mirror both changes", || newest().len() == 2);
-    let rename = newest()[1].clone();
+    // Step "redo and undo of one entry": the client sees both stacks. It needs
+    // an empty undo log.
+    assert!(newest().is_empty(), "redo/undo of one entry: an empty log: {:?}", newest());
+    let entries = insert("First", "first");
+    rename(&entries, "Before");
+    rename(&entries, "After");
+    wait_for("redo/undo of one entry: the client to mirror both changes", || newest().len() == 2);
+    let second = newest()[1].clone();
     let first = newest()[0].id;
 
     // Only the newest can be undone by id, and the refusal says why.
     let refused = store.undo_entry(first).unwrap_err().to_string();
-    assert!(refused.contains("came after it"), "{refused}");
+    assert!(refused.contains("came after it"), "redo/undo of one entry: {refused}");
 
-    store.undo_entry(rename.id).unwrap();
-    wait_for("the title to go back", || title(&store).as_deref() == Some("Before"));
+    store.undo_entry(second.id).unwrap();
+    wait_for("redo/undo of one entry: the title to go back", || {
+        title(&store, &entries).as_deref() == Some("Before")
+    });
     let mirrored = newest();
-    assert_eq!(mirrored.last().map(|s| (s.id, s.undone_at.is_some())), Some((rename.id, true)), "{mirrored:?}");
+    assert_eq!(
+        mirrored.last().map(|s| (s.id, s.undone_at.is_some())),
+        Some((second.id, true)),
+        "redo/undo of one entry: {mirrored:?}"
+    );
 
-    store.redo_entry(rename.id).unwrap();
-    wait_for("the title to come back", || title(&store).as_deref() == Some("After"));
-    assert!(newest().iter().all(|s| s.undone_at.is_none()), "nothing left to redo");
-    assert_eq!(store.redo_last().unwrap(), None);
-    drop(store);
-    stop(&root);
-}
+    store.redo_entry(second.id).unwrap();
+    wait_for("redo/undo of one entry: the title to come back", || {
+        title(&store, &entries).as_deref() == Some("After")
+    });
+    assert!(newest().iter().all(|s| s.undone_at.is_none()), "redo/undo of one entry: nothing left to redo");
+    assert_eq!(store.redo_last().unwrap(), None, "redo/undo of one entry: redo_last finds nothing");
 
-#[test]
-fn an_agent_actor_is_not_undoable() {
-    let root = root_with_db("actor");
-    let store = remote::open_store(&root, Some(&exe())).unwrap();
-    let id = uuid::Uuid::new_v4().to_string();
-    store
-        .enqueue(FleetMutation::InsertTask { task: FleetTask::new(&id, "Agent's", "agents") })
-        .unwrap();
-    store.writer().flush().unwrap();
-    // Start from a clean undo log: the user's own insert is undoable.
+    // Step "undo last": goes through the daemon.
+    let undone = insert("Undone", "undone");
+    rename(&undone, "Renamed");
+    wait_for("undo last: the rename to show", || title(&store, &undone).as_deref() == Some("Renamed"));
+    let label = store.undo_last().unwrap();
+    assert!(label.is_some(), "undo last: the rename is the user's, so it can be undone");
+    wait_for("undo last: the title to go back", || title(&store, &undone).as_deref() == Some("Undone"));
+
+    // Step "mirrored history": the client mirrors the daemon's undo history.
+    let history = insert("History", "history");
+    let log = store.command_log();
+    let before: Vec<_> = log.lock().unwrap().entries().iter().map(|e| e.id).collect();
+    let added = || log.lock().unwrap().entries().last().filter(|e| !before.contains(&e.id)).cloned();
+    rename(&history, "Renamed");
+    wait_for("mirrored history: the change to be mirrored", || added().is_some());
+    let entry = added().unwrap();
+    // Undoing by that entry goes through the daemon, and the mirror follows.
+    store.undo_through(entry.id).unwrap();
+    wait_for("mirrored history: the entry to leave the mirror", || {
+        !log.lock().unwrap().entries().iter().any(|e| e.id == entry.id)
+    });
+
+    // Step "agent actor": not undoable. Last, as it drains the undo log.
+    let agents = insert("Agent's", "agents");
+    // Start from a clean undo log: the user's own changes are undoable.
     while store.undo_last().unwrap().is_some() {}
     let agent = "conversation:00000000-0000-0000-0000-000000000001";
     store
         .writer()
-        .enqueue_as(agent, FleetMutation::UpdateTaskLifecycle { id: id.clone(), lifecycle: "design".into() })
+        .enqueue_as(agent, FleetMutation::UpdateTaskLifecycle { id: agents, lifecycle: "design".into() })
         .unwrap();
-    assert_eq!(store.undo_last().unwrap(), None, "Ctrl+Z does not undo an agent");
+    assert_eq!(store.undo_last().unwrap(), None, "agent actor: Ctrl+Z does not undo an agent");
     drop(store);
     stop(&root);
 }
 
+/// One root whose daemon is stopped three times.
 #[test]
-fn a_restarted_daemon_is_found_again() {
+fn a_stopped_daemon_is_started_again_and_keeps_the_undo_stack() {
+    use tod_store::fleet::command_log::{Resolution, StepOutcome};
     let root = root_with_db("restart");
+    let paths = tod_agentd_client::Paths::new(&root);
     let store = remote::open_store(&root, Some(&exe())).unwrap();
-    assert!(client::quit(&root).unwrap());
-    // The next write finds the daemon gone and starts another.
-    let id = uuid::Uuid::new_v4().to_string();
+
+    // Step "a write finds a new daemon": the next write finds the daemon gone
+    // and starts another.
+    assert!(client::quit(&root).unwrap(), "write after quit: stopped the daemon");
+    let after = uuid::Uuid::new_v4().to_string();
     store
-        .enqueue(FleetMutation::InsertTask { task: FleetTask::new(&id, "After restart", "after") })
+        .enqueue(FleetMutation::InsertTask { task: FleetTask::new(&after, "After restart", "after") })
         .unwrap();
     store.writer().flush().unwrap();
-    wait_for("the task after a restart", || {
-        store.list_tasks().map(|tasks| tasks.iter().any(|t| t.id == id)).unwrap_or(false)
+    wait_for("write after quit: the task after a restart", || {
+        store.list_tasks().map(|tasks| tasks.iter().any(|t| t.id == after)).unwrap_or(false)
     });
+
+    // Step "the change feed alone": no write, the feed alone brings it back.
+    assert!(client::quit(&root).unwrap(), "feed restart: stopped the daemon");
+    wait_for("feed restart: the feed to start the daemon again", || client::connect(&paths).is_some());
+
+    // Step "undo stack across a restart", with a conflict asked over the
+    // protocol.
+    let log = store.command_log();
+    assert!(log.lock().unwrap().summaries().is_empty(), "undo stack: an empty log to start");
+    let id = uuid::Uuid::new_v4().to_string();
+    store.enqueue(FleetMutation::InsertTask { task: FleetTask::new(&id, "First", "first") }).unwrap();
+    store.writer().flush().unwrap();
+    for title in ["Before", "After"] {
+        store.enqueue(FleetMutation::UpdateTaskTitle { id: id.clone(), title: title.into() }).unwrap();
+        store.writer().flush().unwrap();
+    }
+    wait_for("undo stack: the client to mirror both changes", || log.lock().unwrap().summaries().len() == 2);
+    let first = log.lock().unwrap().summaries()[0].id;
+
+    // An older change meets the newer one: the daemon reports it, changes nothing.
+    let StepOutcome::Conflict(conflict) = store.step_entry(first, true, None).unwrap() else {
+        panic!("undo stack: a conflict")
+    };
+    assert_eq!(conflict.since.len(), 1, "undo stack: one change since");
+    assert_eq!(log.lock().unwrap().summaries().len(), 2, "undo stack: asking changed nothing");
     drop(store);
+
+    // The daemon goes away and comes back: the stack is still there.
+    assert!(client::quit(&root).unwrap(), "undo stack: stopped the daemon");
+    let again = remote::open_store(&root, Some(&exe())).unwrap();
+    let log = again.command_log();
+    wait_for("undo stack: the stack to be loaded after the restart", || log.lock().unwrap().summaries().len() == 2);
+    let ids: Vec<_> = log.lock().unwrap().summaries().into_iter().map(|s| s.id).collect();
+    assert_eq!(ids[0], first, "undo stack: the same entries");
+    // And it still works: take mine undoes the older one anyway.
+    let StepOutcome::Done(_) = again.step_entry(first, true, Some(Resolution::TakeMine)).unwrap() else {
+        panic!("undo stack: done")
+    };
+    drop(again);
     stop(&root);
 }
 
@@ -212,44 +245,6 @@ fn the_daemon_hosts_runners_and_pushes_their_state() {
     }
     let snapshot = writer.runner_snapshot().unwrap();
     assert!(seen || snapshot.to_string().contains(&node.to_string()), "no state for the node: {snapshot}");
-    drop(store);
-    stop(&root);
-}
-
-#[test]
-fn a_client_mirrors_the_daemons_undo_history() {
-    let root = root_with_db("history");
-    let store = remote::open_store(&root, Some(&exe())).unwrap();
-    let id = uuid::Uuid::new_v4().to_string();
-    store
-        .enqueue(FleetMutation::InsertTask { task: FleetTask::new(&id, "History", "history") })
-        .unwrap();
-    store.writer().flush().unwrap();
-    store
-        .enqueue(FleetMutation::UpdateTaskTitle { id: id.clone(), title: "Renamed".into() })
-        .unwrap();
-    store.writer().flush().unwrap();
-    let log = store.command_log();
-    wait_for("the history to be mirrored", || !log.lock().unwrap().entries().is_empty());
-    let entry = log.lock().unwrap().entries().last().cloned().unwrap();
-    // Undoing by that entry goes through the daemon, and the mirror follows.
-    store.undo_through(entry.id).unwrap();
-    wait_for("the entry to leave the mirror", || {
-        !log.lock().unwrap().entries().iter().any(|e| e.id == entry.id)
-    });
-    drop(store);
-    stop(&root);
-}
-
-#[test]
-fn the_change_feed_starts_a_stopped_daemon_again() {
-    let root = root_with_db("feed-restart");
-    let store = remote::open_store(&root, Some(&exe())).unwrap();
-    assert!(client::quit(&root).unwrap());
-    // No write: the feed alone brings it back.
-    wait_for("the feed to start the daemon again", || {
-        client::connect(&tod_agentd_client::Paths::new(&root)).is_some()
-    });
     drop(store);
     stop(&root);
 }
@@ -606,39 +601,4 @@ fn mock_mining_daemon_runs_the_saved_scope_and_preview_writes_nothing() {
     let again = mine(&[flags.as_slice(), &["--dry-run"]].concat());
     assert_eq!(again["prior"], id.to_string());
     assert_eq!(again["previously_recorded"]["mechanical"], 1);
-}
-
-#[test]
-fn the_undo_stack_survives_a_daemon_restart_and_a_conflict_is_asked_over_the_protocol() {
-    use tod_store::fleet::command_log::{Resolution, StepOutcome};
-    let root = root_with_db("undo-restart");
-    let store = remote::open_store(&root, Some(&exe())).unwrap();
-    let id = uuid::Uuid::new_v4().to_string();
-    store.enqueue(FleetMutation::InsertTask { task: FleetTask::new(&id, "First", "first") }).unwrap();
-    store.writer().flush().unwrap();
-    for title in ["Before", "After"] {
-        store.enqueue(FleetMutation::UpdateTaskTitle { id: id.clone(), title: title.into() }).unwrap();
-        store.writer().flush().unwrap();
-    }
-    let log = store.command_log();
-    wait_for("the client to mirror both changes", || log.lock().unwrap().summaries().len() == 2);
-    let first = log.lock().unwrap().summaries()[0].id;
-
-    // An older change meets the newer one: the daemon reports it, changes nothing.
-    let StepOutcome::Conflict(conflict) = store.step_entry(first, true, None).unwrap() else { panic!("a conflict") };
-    assert_eq!(conflict.since.len(), 1);
-    assert_eq!(log.lock().unwrap().summaries().len(), 2, "asking changed nothing");
-    drop(store);
-
-    // The daemon goes away and comes back: the stack is still there.
-    assert!(client::quit(&root).unwrap());
-    let again = remote::open_store(&root, Some(&exe())).unwrap();
-    let log = again.command_log();
-    wait_for("the stack to be loaded after the restart", || log.lock().unwrap().summaries().len() == 2);
-    let ids: Vec<_> = log.lock().unwrap().summaries().into_iter().map(|s| s.id).collect();
-    assert_eq!(ids[0], first, "the same entries");
-    // And it still works: take mine undoes the older one anyway.
-    let StepOutcome::Done(_) = again.step_entry(first, true, Some(Resolution::TakeMine)).unwrap() else { panic!("done") };
-    drop(again);
-    stop(&root);
 }

@@ -97,47 +97,40 @@ fn wake_for(server: &Server, node: Uuid) -> Vec<Wake> {
 }
 
 #[test]
-fn a_seed_rebuilds_the_missing_wakes_once() {
+fn a_seed_and_a_startup_rebuild_the_missing_wakes_once_and_keep_existing_ones() {
     let f = fixture();
     let server = Server::with_poker(config(f.base.join("orchestrator")), Box::new(NoPoker)).unwrap();
     assert!(server.wakes().list().is_empty(), "the registry starts empty");
     seed(&server, f.snapshot.clone());
 
+    // Step "seed": it adds the missing wakes.
     let w = wake_for(&server, f.nodes[0]);
-    assert_eq!(w.len(), 1);
-    assert_eq!((w[0].sandbox.as_str(), w[0].at, w[0].user.as_str()), ("sb-0", f.due, "alice"));
+    assert_eq!(w.len(), 1, "seed");
+    assert_eq!((w[0].sandbox.as_str(), w[0].at, w[0].user.as_str()), ("sb-0", f.due, "alice"), "seed");
     let past = wake_for(&server, f.nodes[4]);
-    assert_eq!(past.len(), 1);
+    assert_eq!(past.len(), 1, "seed");
     assert!(past[0].at >= now_ms() + wake_rebuild::LEAD_MS - 2_000, "a past-due wait wakes soon, not in the past");
     assert!(wake_for(&server, f.nodes[1]).is_empty(), "a lost sandbox gets no wake");
     assert!(wake_for(&server, f.nodes[2]).is_empty(), "a node with no cloud_nodes row gets no wake");
 
-    // Running it again adds nothing.
+    // Step "again": running it again adds nothing.
     let before = server.wakes().list();
     wake_rebuild::rebuild_user(server.users(), "alice", server.wakes(), "again");
-    assert_eq!(server.wakes().list(), before);
-    let _ = std::fs::remove_dir_all(&f.base);
-}
+    assert_eq!(server.wakes().list(), before, "again");
 
-#[test]
-fn an_existing_wake_is_left_alone_and_startup_rebuilds_from_disk() {
-    let f = fixture();
-    let orch = f.base.join("orchestrator");
-    let server = Server::with_poker(config(orch.clone()), Box::new(NoPoker)).unwrap();
-    seed(&server, f.snapshot.clone());
-    // Lose the registry, as an empty /data would, then run what startup runs
+    // Step "startup": lose the registry, as an empty /data would, then run what startup runs
     // (the store stays open: a second server cannot share its lock).
     for w in server.wakes().list() {
         server.wakes().remove("alice", &w.id).unwrap();
     }
-    assert!(server.wakes().list().is_empty());
+    assert!(server.wakes().list().is_empty(), "startup: the registry is empty again");
     wake_rebuild::rebuild_all(server.users(), server.wakes());
     // Startup rebuilt every user's missing wakes from the database on disk.
-    assert_eq!(wake_for(&server, f.nodes[3]).len(), 1);
-    assert_eq!(wake_for(&server, f.nodes[0])[0].at, f.due);
-    assert!(wake_for(&server, f.nodes[1]).is_empty() && wake_for(&server, f.nodes[2]).is_empty());
+    assert_eq!(wake_for(&server, f.nodes[3]).len(), 1, "startup");
+    assert_eq!(wake_for(&server, f.nodes[0])[0].at, f.due, "startup");
+    assert!(wake_for(&server, f.nodes[1]).is_empty() && wake_for(&server, f.nodes[2]).is_empty(), "startup");
 
-    // A node with a wake keeps exactly it.
+    // Step "existing": a node with a wake keeps exactly it.
     for w in wake_for(&server, f.nodes[3]) {
         server.wakes().remove("alice", &w.id).unwrap();
     }
@@ -147,7 +140,7 @@ fn an_existing_wake_is_left_alone_and_startup_rebuilds_from_disk() {
         .unwrap();
     wake_rebuild::rebuild_user(server.users(), "alice", server.wakes(), "test");
     let kept = wake_for(&server, f.nodes[3]);
-    assert_eq!(kept.len(), 1, "{kept:?}");
-    assert_eq!((kept[0].id.as_str(), kept[0].at), ("custom", 42));
+    assert_eq!(kept.len(), 1, "existing: {kept:?}");
+    assert_eq!((kept[0].id.as_str(), kept[0].at), ("custom", 42), "existing");
     let _ = std::fs::remove_dir_all(&f.base);
 }

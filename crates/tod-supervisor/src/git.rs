@@ -356,44 +356,69 @@ mod tests {
     /// node's submodule has nothing of its own. The push brings origin in (a
     /// merge, since the checkout has a commit of its own) and puts the submodule
     /// on the bumped commit, so the next `add -A` commit keeps origin's pointer.
+    /// First cleanly, then with a sync that fails and is finished by the next
+    /// push; last, a submodule with a commit of its own is left alone.
     #[test]
-    fn a_failed_sync_after_the_merge_is_finished_by_the_next_push_and_an_ahead_sub_is_left_alone() {
+    fn an_origin_bump_is_brought_in_even_after_a_failed_sync_and_an_ahead_sub_is_left_alone() {
         let (work, ws_remote, _sub_remote) = fixture();
         push_branch(&work).unwrap();
         let root = work.parent().unwrap().to_path_buf();
         let other = root.join("other");
         run(&root, &["clone", "-q", "--recurse-submodules", "-b", "task/x", ws_remote.to_str().unwrap(), other.to_str().unwrap()]);
         run(&other.join("kb"), &["checkout", "-q", "-B", "task/x"]);
-        std::fs::write(other.join("kb/bumped"), "b").unwrap();
-        run(&other.join("kb"), &["add", "."]);
-        run(&other.join("kb"), &["commit", "-qm", "kb bump"]);
-        run(&other.join("kb"), &["push", "-q", "origin", "task/x"]);
-        run(&other, &["add", "kb"]);
-        run(&other, &["commit", "-qm", "bump kb"]);
-        run(&other, &["push", "-q", "origin", "HEAD:task/x"]);
-        let bumped = run(&other.join("kb"), &["rev-parse", "HEAD"]);
-        std::fs::write(work.join("mine"), "m").unwrap();
-        run(&work, &["add", "mine"]);
-        run(&work, &["commit", "-qm", "mine"]);
-        // An untracked file of the submodule's own is in the way of the move.
-        std::fs::write(work.join("kb/bumped"), "in the way").unwrap();
-        assert!(push_branch(&work).is_err());
-        std::fs::remove_file(work.join("kb/bumped")).unwrap();
+        // Someone else bumps kb on the node's branch.
+        let bump = |file: &str| {
+            std::fs::write(other.join("kb").join(file), "b").unwrap();
+            run(&other.join("kb"), &["add", "."]);
+            run(&other.join("kb"), &["commit", "-qm", "kb bump"]);
+            run(&other.join("kb"), &["push", "-q", "origin", "task/x"]);
+            run(&other, &["add", "kb"]);
+            run(&other, &["commit", "-qm", "bump kb"]);
+            run(&other, &["push", "-q", "origin", "HEAD:task/x"]);
+            run(&other.join("kb"), &["rev-parse", "HEAD"])
+        };
+        // The node's own commit in the workspace only.
+        let own_commit = |file: &str| {
+            std::fs::write(work.join(file), "m").unwrap();
+            run(&work, &["add", file]);
+            run(&work, &["commit", "-qm", file]);
+        };
+
+        // A clean bump, brought in by the first push.
+        let bumped = bump("bumped");
+        own_commit("mine");
         push_branch(&work).unwrap();
-        assert_eq!(run(&work.join("kb"), &["rev-parse", "HEAD"]), bumped);
+        assert_eq!(run(&work.join("kb"), &["rev-parse", "HEAD"]), bumped, "clean bump");
+        assert!(run(&work, &["status", "--porcelain"]).is_empty(), "clean bump");
         run(&work, &["add", "-A"]);
         run(&work, &["commit", "-q", "--allow-empty", "-m", "next"]);
-        assert!(run(&work, &["ls-tree", "HEAD", "kb"]).contains(&bumped), "origin's bump survives the next commit");
+        assert!(run(&work, &["ls-tree", "HEAD", "kb"]).contains(&bumped), "clean bump: origin's bump survives the next commit");
+
+        // A second bump, with an untracked file of the submodule's own in the
+        // way of the move.
+        push_branch(&work).unwrap();
+        run(&other, &["pull", "-q", "--no-rebase", "--no-edit", "origin", "task/x"]);
+        let bumped = bump("bumped-again");
+        own_commit("mine-again");
+        std::fs::write(work.join("kb/bumped-again"), "in the way").unwrap();
+        assert!(push_branch(&work).is_err(), "failed sync");
+        assert_ne!(run(&work.join("kb"), &["rev-parse", "HEAD"]), bumped, "failed sync: kb was not moved");
+        std::fs::remove_file(work.join("kb/bumped-again")).unwrap();
+        push_branch(&work).unwrap();
+        assert_eq!(run(&work.join("kb"), &["rev-parse", "HEAD"]), bumped, "finished sync");
+        assert!(run(&work, &["status", "--porcelain"]).is_empty(), "finished sync");
+        run(&work, &["add", "-A"]);
+        run(&work, &["commit", "-q", "--allow-empty", "-m", "next"]);
+        assert!(run(&work, &["ls-tree", "HEAD", "kb"]).contains(&bumped), "finished sync: origin's bump survives the next commit");
+
         // The node's own unrecorded commit in the submodule is not touched.
         std::fs::write(work.join("kb/own"), "o").unwrap();
         run(&work.join("kb"), &["add", "."]);
         run(&work.join("kb"), &["commit", "-qm", "kb own"]);
         let own = run(&work.join("kb"), &["rev-parse", "HEAD"]);
-        std::fs::write(work.join("more"), "x").unwrap();
-        run(&work, &["add", "more"]);
-        run(&work, &["commit", "-qm", "more"]);
+        own_commit("more");
         let _ = push_branch(&work);
-        assert_eq!(run(&work.join("kb"), &["rev-parse", "HEAD"]), own);
+        assert_eq!(run(&work.join("kb"), &["rev-parse", "HEAD"]), own, "ahead submodule");
     }
 
     /// Gap 176 (ENG-2927): an edit left uncommitted in the checkout in a file
@@ -435,41 +460,20 @@ mod tests {
     }
 
     #[test]
-    fn an_origin_bump_of_a_clean_submodule_is_brought_in_and_not_reverted() {
+    fn a_submodules_commits_are_pushed_with_the_node_branch_and_only_when_it_has_some() {
         let (work, ws_remote, sub_remote) = fixture();
+        // A submodule with nothing of its own gets no branch.
         push_branch(&work).unwrap();
-        let root = work.parent().unwrap().to_path_buf();
-        let other = root.join("other");
-        run(&root, &["clone", "-q", "--recurse-submodules", "-b", "task/x", ws_remote.to_str().unwrap(), other.to_str().unwrap()]);
-        run(&other.join("kb"), &["checkout", "-q", "-B", "task/x"]);
-        std::fs::write(other.join("kb/bumped"), "b").unwrap();
-        run(&other.join("kb"), &["add", "."]);
-        run(&other.join("kb"), &["commit", "-qm", "kb bump"]);
-        run(&other.join("kb"), &["push", "-q", "origin", "task/x"]);
-        run(&other, &["add", "kb"]);
-        run(&other, &["commit", "-qm", "bump kb"]);
-        run(&other, &["push", "-q", "origin", "HEAD:task/x"]);
-        let bumped = run(&other.join("kb"), &["rev-parse", "HEAD"]);
-        // The node's own commit in the workspace only.
+        assert!(run(&ws_remote, &["branch", "--list", "task/x"]).contains("task/x"), "nothing of its own: the parent");
+        assert!(run(&sub_remote, &["branch", "--list", "task/x"]).is_empty(), "nothing of its own: no branch");
+        // Its commits go with the node's branch, and the parent's own commit too.
+        commit_in_kb(&work);
         std::fs::write(work.join("mine"), "m").unwrap();
         run(&work, &["add", "mine"]);
         run(&work, &["commit", "-qm", "mine"]);
         push_branch(&work).unwrap();
-        assert_eq!(run(&work.join("kb"), &["rev-parse", "HEAD"]), bumped);
-        assert!(run(&work, &["status", "--porcelain"]).is_empty());
-        run(&work, &["add", "-A"]);
-        run(&work, &["commit", "-q", "--allow-empty", "-m", "next"]);
-        assert!(run(&work, &["ls-tree", "HEAD", "kb"]).contains(&bumped), "origin's bump survives the next commit");
-        let _ = sub_remote;
-    }
-
-    #[test]
-    fn a_submodules_commits_are_pushed_with_the_node_branch() {
-        let (work, ws_remote, sub_remote) = fixture();
-        commit_in_kb(&work);
-        push_branch(&work).unwrap();
-        assert!(run(&ws_remote, &["branch", "--list", "task/x"]).contains("task/x"));
-        assert_eq!(run(&sub_remote, &["rev-parse", "task/x"]), run(&work.join("kb"), &["rev-parse", "HEAD"]));
+        assert_eq!(run(&ws_remote, &["rev-parse", "task/x"]), run(&work, &["rev-parse", "HEAD"]), "with work: the parent");
+        assert_eq!(run(&sub_remote, &["rev-parse", "task/x"]), run(&work.join("kb"), &["rev-parse", "HEAD"]), "with work: kb");
     }
 
     /// The failure behind "fatal: bad object": the node merged a base that
@@ -528,16 +532,6 @@ mod tests {
         run(&kb, &["checkout", "-q", "--detach", &upstream]);
         assert_ne!(run(&kb, &["rev-parse", "origin/main"]), upstream, "precondition: origin/main is stale");
         push_branch(&work).unwrap();
-        assert!(run(&sub_remote, &["branch", "--list", "task/x"]).is_empty());
-    }
-
-    #[test]
-    fn an_own_commit_on_a_detached_head_still_fails_after_the_refresh() {
-        let (work, _ws_remote, sub_remote) = fixture();
-        run(&work.join("kb"), &["checkout", "-q", "--detach"]);
-        commit_in_kb(&work);
-        let err = format!("{:#}", push_branch(&work).unwrap_err());
-        assert!(err.contains("submodule kb") && err.contains("not known") || err.contains("nothing was pushed"), "{err}");
         assert!(run(&sub_remote, &["branch", "--list", "task/x"]).is_empty());
     }
 
@@ -638,20 +632,14 @@ mod tests {
     }
 
     #[test]
-    fn a_submodule_with_nothing_of_its_own_gets_no_branch() {
-        let (work, _ws_remote, sub_remote) = fixture();
-        push_branch(&work).unwrap();
-        assert!(run(&sub_remote, &["branch", "--list", "task/x"]).is_empty());
-    }
-
-    #[test]
     fn unpushable_submodule_work_is_an_error_naming_it_and_the_rest_still_goes() {
-        let (work, ws_remote, _sub_remote) = fixture();
+        let (work, ws_remote, sub_remote) = fixture();
         let kb = work.join("kb");
         run(&kb, &["checkout", "-q", "--detach"]);
         commit_in_kb(&work);
         let err = format!("{:#}", push_branch(&work).unwrap_err());
         assert!(err.contains("submodule kb") && err.contains("detached"), "{err}");
+        assert!(run(&sub_remote, &["branch", "--list", "task/x"]).is_empty(), "the submodule's work was not pushed");
         assert!(run(&ws_remote, &["branch", "--list", "task/x"]).contains("task/x"), "the parent was still pushed");
     }
 

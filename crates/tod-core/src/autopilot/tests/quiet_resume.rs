@@ -154,18 +154,6 @@ fn a_quiet_resume_with_current_checks_in_a_shared_workspace_writes_nothing() {
     quiet_check_round_writes_nothing(&fx);
 }
 
-/// ... and with a made worktree of its own.
-#[test]
-fn a_quiet_resume_with_current_checks_in_a_made_worktree_writes_nothing() {
-    let fx = setup();
-    retire_outside_criteria(&fx);
-    let workspace = super::lost_work::workspace_is_a_clone(&fx);
-    super::push_failure::node_works_in(&fx, &workspace);
-    with_check(&fx, "review", "probe", "exit 0");
-    assert!(crate::checks::run_stale(&fx.fleet, fx.node, "review").unwrap().clear());
-    quiet_check_round_writes_nothing(&fx);
-}
-
 /// The wait the run resumed from is over and the node moved on: the row must
 /// not still name it.
 #[test]
@@ -191,68 +179,85 @@ fn a_quiet_resume_whose_wait_was_satisfied_and_state_advanced_leaves_no_row_nami
     assert!(!row.reason_text.contains("marked ready"), "{row:?}");
 }
 
+/// Step boundaries and quiet re-checks of a run that waits, on one worktree of
+/// the node's own. Only a push that really runs writes `working`.
+///
+/// Gap 79: a re-check of an overdue wait does no work, so it must not write
+/// `working` in between (every write is a change to watchers, and the push look
+/// can take minutes). `since` moves on every write, so an unchanged `since`
+/// proves there was none.
+///
 /// Gap 81: a step boundary on a node whose branch the remote already has says
 /// nothing about saving it and leaves a waiting row waiting; the same boundary
 /// with a commit to push says so, as work.
 #[test]
-fn a_step_boundary_with_nothing_to_push_leaves_the_wait_row_and_says_nothing_about_saving() {
+fn a_waiting_run_writes_working_at_a_step_boundary_only_when_a_push_is_needed() {
     use crate::autopilot::StepHook;
+    let waiting = crate::run_state::kind::WAITING_OUTSIDE;
     let fx = setup();
+    retire_outside_criteria(&fx);
     let workspace = super::lost_work::workspace_is_a_clone(&fx);
     super::push_failure::node_works_in(&fx, &workspace);
     // Push once so the remote has the node's branch.
     assert!(crate::autopilot::local::push_branch(&fx.fleet, fx.node).unwrap().is_none());
-    wait_on(&fx, "greptile review");
-    let before = wait_row(&fx);
-    let mut sink = |_: LocalEvent| {};
-    let mut hook = hook(&fx, &mut sink);
-    hook.resume(&fx.fleet).unwrap();
-    hook.at(&fx.fleet, Boundary::Step).unwrap();
-    let after = wait_row(&fx);
-    assert_eq!(after.since, before.since, "{after:?}");
-    assert_eq!(after.reason_kind, crate::run_state::kind::WAITING_OUTSIDE, "{after:?}");
-    assert!(!after.reason_text.contains("saving the branch"), "{after:?}");
-    assert!(!live_run_lease(&fx));
-    // Real work later must not inherit a stale "saving" status.
-    hook.working_on("running the Review checks");
-    assert!(!wait_row(&fx).reason_text.contains("saving"), "{:?}", wait_row(&fx));
-}
 
-#[test]
-fn a_step_boundary_with_a_commit_to_push_says_saving_the_branch() {
-    use crate::autopilot::StepHook;
-    let fx = setup();
-    let workspace = super::lost_work::workspace_is_a_clone(&fx);
-    super::push_failure::node_works_in(&fx, &workspace);
+    // Gap 79 with checks configured, (b): a made worktree of its own.
+    with_check(&fx, "review", "probe", "exit 0");
+    assert!(crate::checks::run_stale(&fx.fleet, fx.node, "review").unwrap().clear(), "current checks");
+    quiet_check_round_writes_nothing(&fx);
+
+    // Gap 81, the in-process wait loop: a run that is not quiet but is waiting
+    // (it said so itself) crosses a step boundary with nothing to push and its
+    // row must keep saying it waits, not flip to "saving the branch".
+    {
+        let mut sink = |_: LocalEvent| {};
+        let mut hook = hook(&fx, &mut sink);
+        hook.waiting(Some("greptile review"), None);
+        let before = wait_row(&fx);
+        assert_eq!(before.reason_kind, waiting, "waiting run: {before:?}");
+        hook.at(&fx.fleet, Boundary::Step).unwrap();
+        let after = wait_row(&fx);
+        assert_eq!(after.since, before.since, "waiting run: {after:?}");
+        assert_eq!(after.reason_kind, waiting, "waiting run: {after:?}");
+    }
+
+    // A quiet re-check: a step boundary, the gate's "not working" hand-offs,
+    // then the wait again, and a boundary of the sleep.
+    {
+        wait_on(&fx, "pull request #1 to be marked ready for review");
+        let before = wait_row(&fx);
+        let mut sink = |_: LocalEvent| {};
+        let mut hook = hook(&fx, &mut sink);
+        hook.resume(&fx.fleet).unwrap();
+        assert_eq!(hook.at(&fx.fleet, Boundary::Step).unwrap(), None, "quiet re-check");
+        let after = wait_row(&fx);
+        assert_eq!(after.since, before.since, "quiet re-check: {after:?}");
+        assert_eq!(after.reason_kind, waiting, "quiet re-check: {after:?}");
+        assert!(!after.reason_text.contains("saving the branch"), "quiet re-check: {after:?}");
+        assert!(!live_run_lease(&fx), "quiet re-check takes no lease");
+        hook.waiting(None, None);
+        assert_eq!(hook.at(&fx.fleet, Boundary::Step).unwrap(), None, "quiet re-check: hand-off");
+        hook.waiting(Some("pull request #1 to be marked ready for review"), Some(1));
+        assert_eq!(hook.at(&fx.fleet, Boundary::Wait).unwrap(), None, "quiet re-check: sleep");
+        let after = wait_row(&fx);
+        assert_eq!(after.since, before.since, "quiet re-check: no write in between: {after:?}");
+        assert_eq!(after.reason_kind, waiting, "quiet re-check: {after:?}");
+        // Real work later must not inherit a stale "saving" status.
+        hook.working_on("running the Review checks");
+        assert!(!wait_row(&fx).reason_text.contains("saving"), "later work: {:?}", wait_row(&fx));
+    }
+
+    // A commit to push (of a branch the remote does not have): a real push is work.
+    super::lost_work::git_in(&workspace, &["push", "-q", "origin", ":refs/heads/task/x"]);
     super::lost_work::git_in(&workspace, &["commit", "-q", "--allow-empty", "-m", "the fix"]);
-    wait_on(&fx, "greptile review");
+    wait_on(&fx, "a release");
     let mut sink = |_: LocalEvent| {};
     let mut hook = hook(&fx, &mut sink);
     hook.resume(&fx.fleet).unwrap();
-    hook.at(&fx.fleet, Boundary::Step).unwrap();
+    assert_eq!(wait_row(&fx).reason_kind, waiting, "commit to push: before the boundary");
+    assert_eq!(hook.at(&fx.fleet, Boundary::Step).unwrap(), None, "commit to push");
     let row = wait_row(&fx);
-    assert_eq!(row.reason_kind, crate::run_state::kind::WORKING, "{row:?}");
-}
-
-/// Gap 81, the in-process wait loop: a run that is not quiet but is waiting
-/// (it said so itself) crosses a step boundary with nothing to push and its
-/// row must keep saying it waits, not flip to "saving the branch".
-#[test]
-fn a_waiting_run_crossing_a_step_boundary_with_nothing_to_push_keeps_its_waiting_row() {
-    use crate::autopilot::StepHook;
-    let fx = setup();
-    let workspace = super::lost_work::workspace_is_a_clone(&fx);
-    super::push_failure::node_works_in(&fx, &workspace);
-    assert!(crate::autopilot::local::push_branch(&fx.fleet, fx.node).unwrap().is_none());
-    let mut sink = |_: LocalEvent| {};
-    let mut hook = hook(&fx, &mut sink);
-    hook.waiting(Some("greptile review"), None);
-    let before = wait_row(&fx);
-    assert_eq!(before.reason_kind, crate::run_state::kind::WAITING_OUTSIDE, "{before:?}");
-    hook.at(&fx.fleet, Boundary::Step).unwrap();
-    let after = wait_row(&fx);
-    assert_eq!(after.since, before.since, "{after:?}");
-    assert_eq!(after.reason_kind, crate::run_state::kind::WAITING_OUTSIDE, "{after:?}");
+    assert_eq!(row.reason_kind, crate::run_state::kind::WORKING, "commit to push: {row:?}");
 }
 
 /// Seen live: a re-check held up for an hour read as "nothing is looking at

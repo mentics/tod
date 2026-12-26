@@ -67,6 +67,12 @@ fn setup() -> Setup {
 
 /// A change made in the app's database, as another client would post it.
 fn post_a_change(s: &Setup, client: &str, after: i64) {
+    post(s, client, make_a_change(s, after));
+}
+
+/// The change, as the body a client posts. Slow (it opens the app's store), so
+/// a test with a short poll makes it before the poll starts.
+fn make_a_change(s: &Setup, after: i64) -> Vec<u8> {
     let fleet = FleetStore::open(&s.app).unwrap();
     fleet
         .enqueue_outline(OutlineMutation::CreateList { slug: format!("l{}", Uuid::new_v4().simple()), title: "L".into() })
@@ -76,7 +82,11 @@ fn post_a_change(s: &Setup, client: &str, after: i64) {
     let conn = rusqlite::Connection::open(s.app.join("tod.db")).unwrap();
     let changes = tod_store::sync::export_changes(&conn, after).unwrap();
     assert!(!changes.is_empty());
-    let r = s.server.handle(&request("POST", "/users/alice/changes", "", client, serde_json::to_vec(&changes).unwrap()));
+    serde_json::to_vec(&changes).unwrap()
+}
+
+fn post(s: &Setup, client: &str, body: Vec<u8>) {
+    let r = s.server.handle(&request("POST", "/users/alice/changes", "", client, body));
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
 }
 
@@ -113,17 +123,18 @@ fn a_long_poll_returns_empty_at_its_timeout_and_ignores_the_clients_own_changes(
     let s = setup();
     let server = s.server.clone();
     let after = s.seeded;
+    let own = make_a_change(&s, s.seeded);
     let started = Instant::now();
     let poll = std::thread::spawn(move || {
-        let r = server.handle(&request("GET", "/users/alice/changes", &format!("after={after}&wait=5"), "app-2", Vec::new()));
+        let r = server.handle(&request("GET", "/users/alice/changes", &format!("after={after}&wait=2"), "app-2", Vec::new()));
         json(&r)
     });
     // Its own change wakes the poll but is not news to it: it keeps waiting.
-    // The poll is long enough that a slow machine posts it before it ends.
+    // The change is made above, so only the post happens while the poll runs.
     std::thread::sleep(Duration::from_millis(300));
-    post_a_change(&s, "app-2", s.seeded);
+    post(&s, "app-2", own);
     let feed = poll.join().unwrap();
-    assert!(started.elapsed() >= Duration::from_secs(5), "answered after {:?}", started.elapsed());
+    assert!(started.elapsed() >= Duration::from_secs(2), "answered after {:?}", started.elapsed());
     assert!(feed["changes"].as_array().unwrap().is_empty(), "{feed}");
     assert_eq!(feed["waited"], true);
     assert!(feed["last_seq"].as_i64().unwrap() > s.seeded);

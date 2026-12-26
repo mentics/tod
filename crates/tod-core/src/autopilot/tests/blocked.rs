@@ -71,52 +71,74 @@ fn release_prerequisites_allow_implementation_but_hold_review_until_all_ship() {
     assert!(active(&fx, fx.node).is_none());
 }
 
+/// One blocked node, through both ways a block ends: the user clears it, then
+/// the run clears it itself once a second blocker is released.
 #[test]
-fn a_blocked_node_takes_no_step_while_its_blocker_has_not_shipped() {
+fn a_blocked_node_takes_no_step_until_the_user_unblocks_it_or_its_blocker_ships() {
     let fx = setup();
     retire_outside_criteria(&fx);
     let before = lifecycle::current_state(&fx.fleet, fx.node).unwrap();
     let other = blocker(&fx, "pr_review");
     block_on(&fx, fx.node, other);
 
+    // Blocked on a blocker that has not shipped: no step.
     let mut agent = FakeAgent::new(&fx.fleet);
     let outcome = autopilot(&fx, Budget::default()).run(&fx.fleet, &mut agent).unwrap();
     let Outcome::Waiting { what, due_at_ms } = &outcome else { panic!("{outcome:?}") };
-    assert!(what.contains("blocked on") && what.contains("Adds history to the table"), "{what}");
-    assert!(*due_at_ms > state::now_ms());
-    assert_eq!(agent.turns, 0, "no agent turn");
-    assert_eq!(lifecycle::current_state(&fx.fleet, fx.node).unwrap(), before, "no step moved it");
-    assert!(active(&fx, fx.node).is_some(), "still blocked");
+    assert!(what.contains("blocked on") && what.contains("Adds history to the table"), "blocked: {what}");
+    assert!(*due_at_ms > state::now_ms(), "blocked");
+    assert_eq!(agent.turns, 0, "blocked: no agent turn");
+    assert_eq!(lifecycle::current_state(&fx.fleet, fx.node).unwrap(), before, "blocked: no step moved it");
+    assert!(active(&fx, fx.node).is_some(), "blocked: still blocked");
     // Again: still nothing, however often it is asked.
     let again = autopilot(&fx, Budget::default()).run(&fx.fleet, &mut agent).unwrap();
-    assert!(matches!(again, Outcome::Waiting { .. }), "{again:?}");
-    assert_eq!(agent.turns, 0);
-}
+    assert!(matches!(again, Outcome::Waiting { .. }), "asked again: {again:?}");
+    assert_eq!(agent.turns, 0, "asked again");
+    assert_eq!(crate::node_block::clearable(&fx.fleet).unwrap(), Vec::<Uuid>::new(), "asked again");
 
-#[test]
-fn the_block_clears_itself_when_the_blocker_is_released_and_the_run_goes_on() {
-    let fx = setup();
-    retire_outside_criteria(&fx);
+    // An agent cannot unblock; the user can, and the node takes a turn.
+    let err = fx.fleet.interview("conversation:abc", InterviewCommand::UnblockNode { node_id: fx.node }).unwrap_err();
+    assert!(err.to_string().contains("only the user"), "agent unblock: {err}");
+    assert!(active(&fx, fx.node).is_some(), "agent unblock");
+    fx.fleet.interview("user", InterviewCommand::UnblockNode { node_id: fx.node }).unwrap();
+    let outcome = autopilot(&fx, Budget { max_sessions: 1, ..Budget::default() }).run(&fx.fleet, &mut agent).unwrap();
+    assert!(matches!(outcome, Outcome::BudgetExhausted { .. }), "user unblock: {outcome:?}");
+    assert!(agent.turns > 0, "user unblock: it takes a turn");
+
+    // Blocked again: the block clears itself once the blocker is released.
+    let spent = agent.turns;
     let other = blocker(&fx, "merged");
     block_on(&fx, fx.node, other);
-    let mut agent = FakeAgent::new(&fx.fleet);
-    assert!(matches!(autopilot(&fx, Budget::default()).run(&fx.fleet, &mut agent).unwrap(), Outcome::Waiting { .. }));
-    assert_eq!(agent.turns, 0);
-    assert_eq!(crate::node_block::clearable(&fx.fleet).unwrap(), Vec::<Uuid>::new());
+    let waiting = autopilot(&fx, Budget::default()).run(&fx.fleet, &mut agent).unwrap();
+    assert!(matches!(waiting, Outcome::Waiting { .. }), "blocked again: {waiting:?}");
+    assert_eq!(agent.turns, spent, "blocked again");
+    assert_eq!(crate::node_block::clearable(&fx.fleet).unwrap(), Vec::<Uuid>::new(), "blocked again");
+    let unblocked_notes = || {
+        let timeline = fx.fleet.read(|conn| Ok(tod_store::node_timeline::TimelineRepo::new(conn).list(fx.node)?)).unwrap();
+        timeline
+            .iter()
+            .filter(|e| e.kind == tod_store::node_timeline::KIND_NOTE && e.title.starts_with("Unblocked:"))
+            .count()
+    };
+    let notes = unblocked_notes();
 
     set_state(&fx, other, "released");
-    assert_eq!(crate::node_block::clearable(&fx.fleet).unwrap(), vec![fx.node], "the daemon's tick starts it");
+    assert_eq!(crate::node_block::clearable(&fx.fleet).unwrap(), vec![fx.node], "released: the daemon's tick starts it");
     let outcome = autopilot(&fx, Budget::default()).run(&fx.fleet, &mut agent).unwrap();
-    assert_eq!(outcome, Outcome::Done, "the node went on to the end");
-    assert!(agent.turns > 0);
-    assert!(active(&fx, fx.node).is_none());
+    assert_eq!(outcome, Outcome::Done, "released: the node went on to the end");
+    assert!(agent.turns > spent, "released");
+    assert!(active(&fx, fx.node).is_none(), "released");
     let history = fx.fleet.read(|conn| node_blocks::history_for_node(conn, fx.node)).unwrap();
-    assert_eq!(history.len(), 1);
-    assert_eq!(history[0].cleared_by.as_deref(), Some("autopilot"));
-    let timeline = fx.fleet.read(|conn| Ok(tod_store::node_timeline::TimelineRepo::new(conn).list(fx.node)?)).unwrap();
+    assert_eq!(history.len(), 2, "released: {history:?}");
+    let mut cleared_by: Vec<&str> = history.iter().filter_map(|b| b.cleared_by.as_deref()).collect();
+    cleared_by.sort();
+    assert_eq!(cleared_by, ["autopilot", "user"], "released");
+    assert_eq!(unblocked_notes(), notes + 1, "released: noted in the Activity");
+    // No lessons were grouped for this node, so the whole run to the end never
+    // ran the process review.
     assert!(
-        timeline.iter().any(|e| e.kind == tod_store::node_timeline::KIND_NOTE && e.title.starts_with("Unblocked:")),
-        "noted in the Activity: {timeline:#?}"
+        agent.log.lock().unwrap().iter().all(|(kind, _)| *kind != ProtocolKind::ProcessReview),
+        "a node without grouped lessons never runs the review"
     );
 }
 
@@ -137,20 +159,6 @@ fn a_blocker_that_was_deleted_stops_the_run_with_an_error() {
     assert!(reason.contains("no longer exists"), "{reason}");
     assert_eq!(agent.turns, 0);
     assert!(active(&fx, fx.node).is_some(), "not quietly dropped");
-}
-
-#[test]
-fn unblocking_lets_the_node_run_again_and_an_agent_cannot_unblock() {
-    let fx = setup();
-    retire_outside_criteria(&fx);
-    let other = blocker(&fx, "active");
-    block_on(&fx, fx.node, other);
-    let err = fx.fleet.interview("conversation:abc", InterviewCommand::UnblockNode { node_id: fx.node }).unwrap_err();
-    assert!(err.to_string().contains("only the user"), "{err}");
-    fx.fleet.interview("user", InterviewCommand::UnblockNode { node_id: fx.node }).unwrap();
-    let mut agent = FakeAgent::new(&fx.fleet);
-    let outcome = autopilot(&fx, Budget::default()).run(&fx.fleet, &mut agent).unwrap();
-    assert_eq!(outcome, Outcome::Done);
 }
 
 /// A cloud supervisor's database is a slice with no other node in it: the

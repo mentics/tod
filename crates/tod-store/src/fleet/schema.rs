@@ -5551,13 +5551,49 @@ mod tests {
     }
 
     #[test]
-    fn migrate_v25_to_v26_turns_reference_nodes_into_normal_nodes() {
-        // A v25 store holding a reference node that has a child, a capability
-        // row, and an open reference-loop health issue. After the migration
-        // the node must be an ordinary node with its id, slug, title, child,
-        // and capability intact — and `managed` must survive the rebuild.
+    fn migrate_v22_store_drops_slug_manual_and_turns_reference_nodes_into_normal_nodes() {
+        // One legacy v22 store, replayed once, with the data of two rebuilds
+        // of `nodes`.
+        //
+        // v22 -> v23: a node carrying a node_capabilities row (FK -> nodes)
+        // plus the pre-v23 slug_manual column. Rebuilding `nodes` here
+        // previously ran DROP TABLE nodes while foreign_keys enforcement was
+        // still on, which SQLite refuses when another table
+        // (node_capabilities) still references it.
+        //
+        // v25 -> v26: a reference node that has a child, a capability row, and
+        // an open reference-loop health issue. After the migration the node
+        // must be an ordinary node with its id, slug, title, child, and
+        // capability intact — and `managed` must survive the rebuild.
         let (dir, conn) = temp_db();
-        install_legacy_nodes_table(&conn, "");
+        let slug_manual_id = uuid::Uuid::new_v4().as_bytes().to_vec();
+        install_legacy_nodes_table(&conn, ", slug_manual INTEGER NOT NULL DEFAULT 0");
+        conn.execute(
+            "INSERT INTO nodes (id, slug, title, kind, ref_target_id, created_at, updated_at, slug_manual)
+             VALUES (?1, 'a-node', 'A Node', 'normal', NULL, 0, 0, 1)",
+            params![slug_manual_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO node_capabilities (node_id, capability, enabled_at) VALUES (?1, 'lifecycle', 0)",
+            params![slug_manual_id],
+        )
+        .unwrap();
+        // Simulate a pre-existing dangling ref_target_id (orphaned reference
+        // node) — the kind of real-world data inconsistency that would make
+        // the INSERT into the rebuilt table fail its FK check if enforcement
+        // stayed on during the rebuild.
+        conn.execute_batch("PRAGMA foreign_keys=OFF;").unwrap();
+        conn.execute(
+            "INSERT INTO nodes (id, slug, title, kind, ref_target_id, created_at, updated_at, slug_manual)
+             VALUES (?1, 'dangling-ref', 'Dangling Ref', 'reference', ?2, 0, 0, 0)",
+            params![
+                uuid::Uuid::new_v4().as_bytes().to_vec(),
+                uuid::Uuid::new_v4().as_bytes().to_vec()
+            ],
+        )
+        .unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
         let list_id = uuid::Uuid::new_v4().as_bytes().to_vec();
         let target_id = uuid::Uuid::new_v4().as_bytes().to_vec();
         let ref_id = uuid::Uuid::new_v4().as_bytes().to_vec();
@@ -5607,7 +5643,7 @@ mod tests {
             params![uuid::Uuid::new_v4().as_bytes().to_vec(), list_id],
         )
         .unwrap();
-        conn.pragma_update(None, "user_version", 25).unwrap();
+        conn.pragma_update(None, "user_version", 22).unwrap();
         drop(conn);
 
         let path = dir.join("tod.db");
@@ -5616,6 +5652,17 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, CURRENT_USER_VERSION);
+
+        // v22 -> v23: the node with referencing child rows survives.
+        let title: String = conn
+            .query_row("SELECT title FROM nodes WHERE slug = 'a-node'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(title, "A Node", "v22 -> v23");
+
+        // v25 -> v26: the reference node is a normal node, nothing lost. The
+        // column list also shows `slug_manual` is gone.
         let columns: Vec<String> = conn
             .prepare("SELECT name FROM pragma_table_info('nodes')")
             .unwrap()
@@ -5695,60 +5742,6 @@ mod tests {
         conn.pragma_update(None, "user_version", 25).unwrap();
         let err = apply_migrations(&conn).unwrap_err();
         assert!(err.to_string().contains("surprise"), "{err}");
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn migrate_v22_to_v23_with_referencing_child_rows() {
-        // Reproduces a v22 store with real data: a node carrying a
-        // node_capabilities row (FK -> nodes) plus the pre-v23 slug_manual
-        // column. Rebuilding `nodes` here previously ran DROP TABLE nodes
-        // while foreign_keys enforcement was still on, which SQLite refuses
-        // when another table (node_capabilities) still references it.
-        let (dir, conn) = temp_db();
-        let id = uuid::Uuid::new_v4().as_bytes().to_vec();
-        install_legacy_nodes_table(&conn, ", slug_manual INTEGER NOT NULL DEFAULT 0");
-        conn.execute(
-            "INSERT INTO nodes (id, slug, title, kind, ref_target_id, created_at, updated_at, slug_manual)
-             VALUES (?1, 'a-node', 'A Node', 'normal', NULL, 0, 0, 1)",
-            params![id],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO node_capabilities (node_id, capability, enabled_at) VALUES (?1, 'lifecycle', 0)",
-            params![id],
-        )
-        .unwrap();
-        // Simulate a pre-existing dangling ref_target_id (orphaned reference
-        // node) — the kind of real-world data inconsistency that would make
-        // the INSERT into the rebuilt table fail its FK check if enforcement
-        // stayed on during the rebuild.
-        conn.execute_batch("PRAGMA foreign_keys=OFF;").unwrap();
-        conn.execute(
-            "INSERT INTO nodes (id, slug, title, kind, ref_target_id, created_at, updated_at, slug_manual)
-             VALUES (?1, 'dangling-ref', 'Dangling Ref', 'reference', ?2, 0, 0, 0)",
-            params![
-                uuid::Uuid::new_v4().as_bytes().to_vec(),
-                uuid::Uuid::new_v4().as_bytes().to_vec()
-            ],
-        )
-        .unwrap();
-        conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
-        conn.pragma_update(None, "user_version", 22).unwrap();
-        drop(conn);
-
-        let path = dir.join("tod.db");
-        let conn = open_writer_connection(&path).unwrap();
-        let version: i32 = conn
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, CURRENT_USER_VERSION);
-        let title: String = conn
-            .query_row("SELECT title FROM nodes WHERE slug = 'a-node'", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert_eq!(title, "A Node");
         let _ = fs::remove_dir_all(dir);
     }
 

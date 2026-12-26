@@ -175,7 +175,7 @@ ancestor's row. The app's pushes are not checked.
 the slice: `node_fields` and conversations of `N` (`pr`), the environment
 over the ancestor chain (`secrets`), and the node's environment (`db`, which
 otherwise asks the orchestrator's broker).
-`the_resolvers_answer_the_same_on_a_slice` checks the resolvers in
+`a_node_slice_feed_and_confined_writes_cover_the_node_and_what_it_carries` checks the resolvers in
 `tod-store` that read up the chain (obligations, Files, Agent, environment,
 lifecycle config, the chain itself) give the same answer on a slice as on
 the whole database.

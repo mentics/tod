@@ -481,11 +481,18 @@ mod tests {
                 run(&seed, &["add", "."]);
                 run(&seed, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);
                 run(&seed, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+                run(root, &["clone", "-q", remote.to_str().unwrap(), "w"]);
             });
             let remote = root.join("remote.git");
             Self { root, remote }
         }
 
+        /// The checkout the fixture comes with.
+        fn work(&self) -> PathBuf {
+            self.root.join("w")
+        }
+
+        /// Another clone of the remote as it is now.
         fn clone_named(&self, name: &str) -> PathBuf {
             let dir = self.root.join(name);
             let out = Command::new("git")
@@ -540,43 +547,37 @@ mod tests {
     }
 
     #[test]
-    fn only_staging_is_retried_so_other_failures_are_never_called_files_changing() {
+    fn staging_is_the_only_step_retried_when_files_vanish_and_uses_the_real_index() {
         let fx = Fixture::new();
-        let work = fx.clone_named("w");
+        let work = fx.work();
         let dir = Workdir::host(&work);
+
+        // Step 1: git's real message for a vanished file is recognised.
+        let out = Command::new("git").arg("-C").arg(&work).args(["add", "missing.txt"]).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(!out.status.success(), "step 1: adding a missing file fails");
+        assert!(is_vanished(&anyhow::anyhow!("add failed: {stderr}")), "step 1: {stderr}");
+
+        // Step 2: only staging is retried, so other failures are never called files changing.
         // read-tree of a missing commit fails outside the staging step.
         let err = match build_commit(&dir, &work.join("idx").to_string_lossy(), "0000000000000000000000000000000000000001", REF) {
-            Ok(_) => panic!("expected an error"),
+            Ok(_) => panic!("step 2: expected an error"),
             Err(e) => format!("{e:#}"),
         };
-        assert!(!err.contains("kept changing"), "{err}");
+        assert!(!err.contains("kept changing"), "step 2: {err}");
         // Staging is: a vanish there is retried (attempts counted by the helper).
         let mut n = 0;
         let _ = retry_vanished::<()>(3, std::time::Duration::ZERO, || {
             n += 1;
             Err(anyhow::anyhow!("fatal: unable to stat 'x': No such file or directory"))
         });
-        assert_eq!(n, 3);
-    }
+        assert_eq!(n, 3, "step 2: attempts");
 
-    #[test]
-    fn stage_all_stages_new_files_in_the_real_index() {
-        let fx = Fixture::new();
-        let work = fx.clone_named("w");
+        // Step 3: stage_all stages new files in the real index.
         std::fs::write(work.join("new.txt"), "n").unwrap();
-        stage_all(&Workdir::host(&work)).unwrap();
+        stage_all(&dir).unwrap();
         let out = Command::new("git").arg("-C").arg(&work).args(["diff", "--cached", "--name-only"]).output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "new.txt");
-    }
-
-    #[test]
-    fn the_real_vanish_message_is_recognised() {
-        let fx = Fixture::new();
-        let work = fx.clone_named("w");
-        let out = Command::new("git").arg("-C").arg(&work).args(["add", "missing.txt"]).output().unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-        assert!(!out.status.success());
-        assert!(is_vanished(&anyhow::anyhow!("add failed: {stderr}")), "{stderr}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "new.txt", "step 3");
     }
 
     #[test]
@@ -587,50 +588,60 @@ mod tests {
         assert_eq!(node_of_ref("refs/heads/main"), None);
     }
 
+    /// Seen live: a checkpoint pushed on Oct 27 whose work the same sandbox
+    /// committed later stayed on origin, and every sandbox made since tried
+    /// it and warned that it did not apply.
     #[test]
-    fn a_clean_checkout_has_nothing_to_save() {
+    fn a_checkpoint_saves_uncommitted_work_leaves_the_checkout_alone_and_is_retired_once_committed() {
         let f = Fixture::new();
-        let work = Workdir::host(f.clone_named("w"));
-        assert_eq!(save_repo(&work, REF, &Limits::default()).unwrap(), Saved::Clean);
-        assert!(remote_ref(&work, REF).unwrap().is_none());
-    }
+        let dir = f.work();
+        let work = Workdir::host(&dir);
 
-    #[test]
-    fn saves_edits_and_new_files_but_not_ignored_ones_and_leaves_the_checkout_alone() {
-        let f = Fixture::new();
-        let dir = f.clone_named("w");
+        // Step 1: a clean checkout has nothing to save.
+        assert_eq!(save_repo(&work, REF, &Limits::default()).unwrap(), Saved::Clean, "step 1");
+        assert!(remote_ref(&work, REF).unwrap().is_none(), "step 1: nothing pushed");
+
+        // Step 2: edits and new files are saved, ignored ones are not.
         std::fs::write(dir.join("a.txt"), "two\n").unwrap();
         std::fs::write(dir.join("new.txt"), "new\n").unwrap();
         std::fs::create_dir_all(dir.join("scratch")).unwrap();
         std::fs::write(dir.join("scratch/notes.md"), "temp\n").unwrap();
-        let work = Workdir::host(&dir);
         let before = work.git(&["status", "--porcelain"]).unwrap();
         let head = work.git(&["rev-parse", "HEAD"]).unwrap();
 
         let saved = save_repo(&work, REF, &Limits::default()).unwrap();
-        assert!(matches!(saved, Saved::Pushed { files: 2, .. }), "{saved:?}");
+        assert!(matches!(saved, Saved::Pushed { files: 2, .. }), "step 2: {saved:?}");
 
         // The checkout, its index, and its branch are exactly as they were.
-        assert_eq!(work.git(&["status", "--porcelain"]).unwrap(), before);
-        assert_eq!(work.git(&["rev-parse", "HEAD"]).unwrap(), head);
-        assert!(!dir.join(".git/tod-checkpoint.index").exists());
+        assert_eq!(work.git(&["status", "--porcelain"]).unwrap(), before, "step 2: the checkout");
+        assert_eq!(work.git(&["rev-parse", "HEAD"]).unwrap(), head, "step 2: HEAD");
+        assert!(!dir.join(".git/tod-checkpoint.index").exists(), "step 2: no index left");
         // The ignored scratchpad is not in the checkpoint.
-        let on_remote = remote_ref(&work, REF).unwrap().expect("pushed");
+        let on_remote = remote_ref(&work, REF).unwrap().expect("step 2: pushed");
         let files = Workdir::host(&f.remote).git(&["ls-tree", "-r", "--name-only", &on_remote]).unwrap();
-        assert!(files.contains("new.txt") && !files.contains("scratch"), "{files}");
+        assert!(files.contains("new.txt") && !files.contains("scratch"), "step 2: {files}");
         // The branch on the remote is untouched.
         assert_eq!(
             Workdir::host(&f.remote).git(&["rev-parse", "refs/heads/main"]).unwrap(),
-            head
+            head,
+            "step 2: main on the remote"
         );
         // The same work again pushes nothing.
-        assert_eq!(save_repo(&work, REF, &Limits::default()).unwrap(), Saved::Unchanged);
+        assert_eq!(save_repo(&work, REF, &Limits::default()).unwrap(), Saved::Unchanged, "step 2: again");
+
+        // Step 3: committed where it was made: retired.
+        run(&dir, &["add", "-A"]);
+        run(&dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "the work"]);
+        assert_eq!(save_repo(&work, REF, &Limits::default()).unwrap(), Saved::Retired, "step 3");
+        assert!(remote_ref(&work, REF).unwrap().is_none(), "step 3: gone from origin");
+        assert!(work.git(&["rev-parse", "-q", "--verify", REF]).is_err(), "step 3: the local copy goes too");
+        assert_eq!(save_repo(&work, REF, &Limits::default()).unwrap(), Saved::Clean, "step 3: then clean");
     }
 
     #[test]
-    fn restores_into_a_fresh_checkout_as_uncommitted_changes_then_deletes() {
+    fn a_restored_checkpoint_stays_while_uncommitted_is_retired_once_committed_and_can_be_deleted() {
         let f = Fixture::new();
-        let dir = f.clone_named("w");
+        let dir = f.work();
         std::fs::write(dir.join("a.txt"), "two\n").unwrap();
         std::fs::write(dir.join("new.txt"), "new\n").unwrap();
         // A commit that never reached the remote travels with it.
@@ -639,24 +650,39 @@ mod tests {
         let work = Workdir::host(&dir);
         save_repo(&work, REF, &Limits::default()).unwrap();
 
-        let fresh = Workdir::host(f.clone_named("fresh"));
+        // Step 1: restored into a fresh checkout as uncommitted changes.
+        let fresh_dir = f.clone_named("fresh");
+        let fresh = Workdir::host(&fresh_dir);
         let restored = restore_repo(&fresh, REF).unwrap();
-        assert!(matches!(restored, Restored::Applied { files: 2 }), "{restored:?}");
-        let root = fresh.host_path().unwrap();
-        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "two\n");
-        assert_eq!(std::fs::read_to_string(root.join("later.txt")).unwrap(), "later\n");
-        assert_eq!(fresh.git(&["status", "--porcelain"]).unwrap(), "?? later.txt\n?? new.txt");
+        assert!(matches!(restored, Restored::Applied { files: 2 }), "step 1: {restored:?}");
+        assert_eq!(std::fs::read_to_string(fresh_dir.join("a.txt")).unwrap(), "two\n", "step 1");
+        assert_eq!(std::fs::read_to_string(fresh_dir.join("later.txt")).unwrap(), "later\n", "step 1");
+        assert_eq!(fresh.git(&["status", "--porcelain"]).unwrap(), "?? later.txt\n?? new.txt", "step 1");
 
-        assert!(delete_ref(&fresh, REF).unwrap());
-        assert!(remote_ref(&fresh, REF).unwrap().is_none());
-        assert!(!delete_ref(&fresh, REF).unwrap());
-        assert_eq!(restore_repo(&fresh, REF).unwrap(), Restored::Nothing);
+        // Step 2: still uncommitted: the checkpoint is the same work and stays.
+        assert_eq!(save_repo(&fresh, REF, &Limits::default()).unwrap(), Saved::Unchanged, "step 2");
+        assert!(remote_ref(&fresh, REF).unwrap().is_some(), "step 2: still on origin");
+
+        // Step 3: committed where it was restored: retired.
+        run(&fresh_dir, &["add", "-A"]);
+        run(&fresh_dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "the work"]);
+        assert_eq!(save_repo(&fresh, REF, &Limits::default()).unwrap(), Saved::Retired, "step 3");
+        assert!(remote_ref(&fresh, REF).unwrap().is_none(), "step 3: gone from origin");
+
+        // Step 4: deleting a checkpoint: true once, then false, and nothing to restore.
+        std::fs::write(fresh_dir.join("a.txt"), "three\n").unwrap();
+        assert!(matches!(save_repo(&fresh, REF, &Limits::default()).unwrap(), Saved::Pushed { .. }), "step 4 precondition");
+        run(&fresh_dir, &["checkout", "-q", "--", "a.txt"]);
+        assert!(delete_ref(&fresh, REF).unwrap(), "step 4: there was one");
+        assert!(remote_ref(&fresh, REF).unwrap().is_none(), "step 4: gone");
+        assert!(!delete_ref(&fresh, REF).unwrap(), "step 4: none left");
+        assert_eq!(restore_repo(&fresh, REF).unwrap(), Restored::Nothing, "step 4");
     }
 
     #[test]
     fn a_checkpoint_that_conflicts_says_so_and_leaves_the_checkout_clean() {
         let f = Fixture::new();
-        let dir = f.clone_named("w");
+        let dir = f.work();
         std::fs::write(dir.join("a.txt"), "mine\n").unwrap();
         let work = Workdir::host(&dir);
         save_repo(&work, REF, &Limits::default()).unwrap();
@@ -678,47 +704,10 @@ mod tests {
         assert!(remote_ref(&fresh, REF).unwrap().is_some());
     }
 
-    /// Seen live: a checkpoint pushed on Oct 27 whose work the same sandbox
-    /// committed later stayed on origin, and every sandbox made since tried
-    /// it and warned that it did not apply.
-    #[test]
-    fn a_checkpoint_whose_work_was_committed_where_it_was_made_is_retired() {
-        let f = Fixture::new();
-        let dir = f.clone_named("w");
-        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
-        let work = Workdir::host(&dir);
-        assert!(matches!(save_repo(&work, REF, &Limits::default()).unwrap(), Saved::Pushed { .. }));
-
-        run(&dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "the work"]);
-        assert_eq!(save_repo(&work, REF, &Limits::default()).unwrap(), Saved::Retired);
-        assert!(remote_ref(&work, REF).unwrap().is_none());
-        assert!(work.git(&["rev-parse", "-q", "--verify", REF]).is_err(), "the local copy goes too");
-        assert_eq!(save_repo(&work, REF, &Limits::default()).unwrap(), Saved::Clean);
-    }
-
-    #[test]
-    fn a_restored_checkpoint_is_retired_once_its_work_is_committed() {
-        let f = Fixture::new();
-        let dir = f.clone_named("w");
-        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
-        save_repo(&Workdir::host(&dir), REF, &Limits::default()).unwrap();
-
-        let fresh_dir = f.clone_named("fresh");
-        let fresh = Workdir::host(&fresh_dir);
-        assert!(matches!(restore_repo(&fresh, REF).unwrap(), Restored::Applied { .. }));
-        // Still uncommitted: the checkpoint is the same work and stays.
-        assert_eq!(save_repo(&fresh, REF, &Limits::default()).unwrap(), Saved::Unchanged);
-        assert!(remote_ref(&fresh, REF).unwrap().is_some());
-
-        run(&fresh_dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "the work"]);
-        assert_eq!(save_repo(&fresh, REF, &Limits::default()).unwrap(), Saved::Retired);
-        assert!(remote_ref(&fresh, REF).unwrap().is_none());
-    }
-
     #[test]
     fn a_clean_checkout_leaves_a_checkpoint_pushed_from_elsewhere_since() {
         let f = Fixture::new();
-        let dir = f.clone_named("w");
+        let dir = f.work();
         std::fs::write(dir.join("a.txt"), "two\n").unwrap();
         let work = Workdir::host(&dir);
         save_repo(&work, REF, &Limits::default()).unwrap();
@@ -736,7 +725,7 @@ mod tests {
     #[test]
     fn a_large_file_or_a_binary_is_refused_by_name_and_nothing_is_pushed() {
         let f = Fixture::new();
-        let dir = f.clone_named("w");
+        let dir = f.work();
         std::fs::write(dir.join("big.log"), "x".repeat(300)).unwrap();
         let mut zip = vec![0u8; 200];
         zip[0] = b'P';
