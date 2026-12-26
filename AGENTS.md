@@ -28,7 +28,7 @@ cargo run -p tod -- --data-root "$AGENT_SCRATCH_DIR/tod-root"
 # Type-check across the workspace (matches CI)
 cargo check --workspace --all-targets
 
-# Run all tests (nextest: one process per test, all binaries at once; about 5
+# Run all tests (nextest: one process per test, all binaries at once; about 6
 # minutes on a busy Mac, less on an idle one; `cargo test --workspace` runs serially,
 # binary by binary, and is far slower)
 cargo nextest run --workspace --no-fail-fast
