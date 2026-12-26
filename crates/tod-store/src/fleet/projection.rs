@@ -63,23 +63,10 @@ impl FleetProjection {
         self.change_tx.clone()
     }
 
-    /// Compare `PRAGMA data_version` and metadata; reload when the on-disk store changed.
+    /// Reload when the on-disk store changed since this projection last read
+    /// it ([`Self::reload_on_external_commit`]).
     pub fn reload_if_stale(&mut self) -> Result<bool> {
-        // `data_version` is per connection: it moves only when another
-        // connection commits after this connection last asked. A connection
-        // opened just now has no history to compare with (it always reads
-        // the same value), so the one held since the last reload is asked.
-        let held = read_data_version(&self.conn.lock().expect("projection connection mutex"))?;
-        let conn = schema::open_read_connection(&self.db_path)?;
-        let on_disk_meta = load_metadata(&conn)?;
-        if held == self.data_version && on_disk_meta == self.metadata {
-            return Ok(false);
-        }
-        self.data_version = read_data_version(&conn)?;
-        self.metadata = on_disk_meta;
-        *self.conn.lock().expect("projection connection mutex") = conn;
-        let _ = self.change_tx.send(());
-        Ok(true)
+        self.reload_on_external_commit()
     }
 
     /// Reload when another connection has committed since this projection
@@ -97,10 +84,13 @@ impl FleetProjection {
 
     /// Force reload from disk (e.g. after writer commit notification).
     pub fn reload(&mut self) -> Result<()> {
-        let conn = schema::open_read_connection(&self.db_path)?;
-        self.data_version = read_data_version(&conn)?;
-        self.metadata = load_metadata(&conn)?;
-        *self.conn.lock().expect("projection connection mutex") = conn;
+        // On the connection already held: opening one parses the whole schema
+        // again, which costs far more than the counts.
+        {
+            let conn = self.conn.lock().expect("projection connection mutex");
+            self.data_version = read_data_version(&conn)?;
+            self.metadata = load_metadata(&conn)?;
+        }
         let _ = self.change_tx.send(());
         Ok(())
     }
@@ -112,21 +102,28 @@ impl FleetProjection {
 
     /// Swap in a load made by [`Loaded::from_disk`]. Cheap: no SQLite work.
     /// A load made for a path the projection has since left is dropped.
-    fn install(&mut self, from: &Path, loaded: Loaded) -> bool {
+    /// Returns the connection it replaced, for the next load.
+    fn install(&mut self, from: &Path, loaded: Loaded) -> Option<Connection> {
         if from != self.db_path {
-            return false;
+            return None;
         }
         self.data_version = loaded.data_version;
         self.metadata = loaded.metadata;
-        *self.conn.lock().expect("projection connection mutex") = loaded.conn;
+        let replaced = std::mem::replace(
+            &mut *self.conn.lock().expect("projection connection mutex"),
+            loaded.conn,
+        );
         let _ = self.change_tx.send(());
-        true
+        Some(replaced)
     }
 
     /// Reopen the projection against a new database path (storage-root handoff).
     pub fn reopen(&mut self, db_path: impl AsRef<Path>) -> Result<()> {
-        self.db_path = db_path.as_ref().to_path_buf();
-        self.reload()
+        let db_path = db_path.as_ref().to_path_buf();
+        let loaded = Loaded::from_disk(&db_path, None)?;
+        self.db_path = db_path.clone();
+        self.install(&db_path, loaded);
+        Ok(())
     }
 
     pub fn connection(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -145,9 +142,13 @@ impl Loaded {
     /// All the slow SQLite work of a reload (opening, parsing the schema,
     /// counting). It must run with the projection's lock NOT held: gap 194,
     /// the UI thread waited on that lock for minutes while this ran after
-    /// every commit the daemon made.
-    fn from_disk(db_path: &Path) -> Result<Self> {
-        let conn = schema::open_read_connection(db_path)?;
+    /// every commit the daemon made. `spare` is a connection to the same
+    /// database that has its schema parsed already.
+    fn from_disk(db_path: &Path, spare: Option<Connection>) -> Result<Self> {
+        let conn = match spare {
+            Some(conn) => conn,
+            None => schema::open_read_connection(db_path)?,
+        };
         let data_version = read_data_version(&conn)?;
         let metadata = load_metadata(&conn)?;
         Ok(Self { conn, data_version, metadata })
@@ -156,9 +157,12 @@ impl Loaded {
 
 /// Reload the projection from disk, holding its lock only to read the path
 /// and to swap the result in. `mid_load` runs while the load is in progress
-/// (a test seam: the lock must be free then).
+/// (a test seam: the lock must be free then). `spare` keeps the connection a
+/// reload replaced, with the path it is open on, so the next one does not parse
+/// the schema again.
 fn reload_outside_lock(
     projection: &Mutex<FleetProjection>,
+    spare: &mut Option<(PathBuf, Connection)>,
     only_if_external_commit: bool,
     mid_load: impl FnOnce(),
 ) -> Result<bool> {
@@ -172,16 +176,19 @@ fn reload_outside_lock(
         return Ok(false);
     }
     let started = std::time::Instant::now();
-    let loaded = Loaded::from_disk(&path)?;
+    let reusable = spare.take().filter(|(open_on, _)| *open_on == path).map(|(_, conn)| conn);
+    let loaded = Loaded::from_disk(&path, reusable)?;
     mid_load();
     let load_ms = started.elapsed().as_millis();
     let held = std::time::Instant::now();
-    let installed = projection.lock().expect("fleet projection mutex").install(&path, loaded);
+    let replaced = projection.lock().expect("fleet projection mutex").install(&path, loaded);
     tracing::debug!(
         load_ms,
         lock_held_us = held.elapsed().as_micros() as u64,
         "fleet projection reloaded"
     );
+    let installed = replaced.is_some();
+    *spare = replaced.map(|conn| (path, conn));
     Ok(installed)
 }
 
@@ -229,6 +236,7 @@ pub fn spawn_commit_reloader(
             .build()
             .expect("fleet commit reloader runtime");
         rt.block_on(async move {
+            let mut spare = None;
             loop {
                 if shutdown.load(std::sync::atomic::Ordering::Relaxed) {
                     break;
@@ -238,7 +246,7 @@ pub fn spawn_commit_reloader(
                         if shutdown.load(std::sync::atomic::Ordering::Relaxed) {
                             break;
                         }
-                        if let Err(err) = reload_outside_lock(&projection, false, || {}) {
+                        if let Err(err) = reload_outside_lock(&projection, &mut spare, false, || {}) {
                             tracing::error!(
                                 "fleet projection reload after commit failed: {err:#}"
                             );
@@ -249,7 +257,7 @@ pub fn spawn_commit_reloader(
                         // commit notice (a sync applying the orchestrator's
                         // changes, a `tod-cli` run straight on the file)
                         // still has to reach the views.
-                        if let Err(err) = reload_outside_lock(&projection, true, || {}) {
+                        if let Err(err) = reload_outside_lock(&projection, &mut spare, true, || {}) {
                             tracing::error!("fleet projection external-change check failed: {err:#}");
                         }
                     }
@@ -287,13 +295,36 @@ mod tests {
         let other = rusqlite::Connection::open(dir.join("tod.db")).unwrap();
         other.execute_batch("CREATE TABLE IF NOT EXISTS external_probe (x INTEGER)").unwrap();
         let mut lock_was_free = false;
-        let reloaded = reload_outside_lock(&projection, true, || {
+        let reloaded = reload_outside_lock(&projection, &mut None, true, || {
             lock_was_free = projection.try_lock().is_ok();
         })
         .unwrap();
         assert!(reloaded, "the external commit went unnoticed");
         assert!(lock_was_free, "the projection lock was held during the reload's SQLite work");
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_reload_on_the_spare_connection_sees_every_commit_and_new_table() {
+        let (dir, _writer, projection) = temp_projection();
+        let projection = Mutex::new(projection);
+        let other = rusqlite::Connection::open(dir.join("tod.db")).unwrap();
+        let mut spare = None;
+        for round in 0..4 {
+            other
+                .execute_batch(&format!("CREATE TABLE probe_{round} (x INTEGER); INSERT INTO probe_{round} VALUES (1);"))
+                .unwrap();
+            assert!(reload_outside_lock(&projection, &mut spare, true, || {}).unwrap(), "round {round}");
+            assert!(spare.is_some(), "the replaced connection is kept");
+            let seen: i64 = projection
+                .lock()
+                .unwrap()
+                .connection()
+                .query_row(&format!("SELECT count(*) FROM probe_{round}"), [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(seen, 1);
+            assert!(!reload_outside_lock(&projection, &mut spare, true, || {}).unwrap(), "nothing new");
+        }
     }
 
     #[test]

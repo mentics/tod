@@ -75,6 +75,10 @@ pub struct RemoteLog {
 /// Where a sandbox's logs are read and written.
 pub trait Remote {
     fn list(&self) -> Result<Vec<RemoteLog>>;
+    /// The logs of one session.
+    fn list_session(&self, session: &str) -> Result<Vec<RemoteLog>> {
+        Ok(self.list()?.into_iter().filter(|log| log.session == session).collect())
+    }
     /// The log's bytes from `offset` on.
     fn read_from(&self, project: &str, session: &str, offset: u64) -> Result<Vec<u8>>;
     /// Replaces the log.
@@ -91,9 +95,13 @@ fn pull_claude(remote: &dyn Remote, local: &Path) -> Result<u64> {
 }
 
 fn pull_matching(remote: &dyn Remote, local: &Path, keep: impl Fn(&RemoteLog) -> bool) -> Result<u64> {
+    pull_logs(remote, local, || Ok(remote.list()?.into_iter().filter(keep).collect()))
+}
+
+fn pull_logs(remote: &dyn Remote, local: &Path, list: impl FnOnce() -> Result<Vec<RemoteLog>>) -> Result<u64> {
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut copied = 0;
-    for log in remote.list()?.into_iter().filter(keep) {
+    for log in list()? {
         let Some(name) = file_name(&log.project, &log.session) else { continue };
         let path = local.join(name);
         let have = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
@@ -419,6 +427,33 @@ impl Remote for HostRemote {
                 }
                 let size = file.metadata().map(|m| m.len()).unwrap_or(0);
                 logs.push(RemoteLog { project, session: session.to_string(), size });
+            }
+        }
+        Ok(logs)
+    }
+
+    /// Looked up by name in each project: this machine's directory holds all of
+    /// the user's logs, often thousands, and [`Self::list`] looks at each.
+    fn list_session(&self, session: &str) -> Result<Vec<RemoteLog>> {
+        let mut logs = Vec::new();
+        if let Some(home) = &self.codex_home {
+            for path in codex_rollout::active_paths(home) {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                if let Some((project, found)) = codex_rollout::key(&name)
+                    && found == session
+                {
+                    let size = path.metadata().map(|m| m.len()).unwrap_or(0);
+                    logs.push(RemoteLog { project, session: session.into(), size });
+                }
+            }
+        }
+        for project in std::fs::read_dir(&self.projects).into_iter().flatten().flatten() {
+            let name = project.file_name().to_string_lossy().into_owned();
+            if file_name(&name, session).is_none() {
+                continue;
+            }
+            if let Ok(log) = std::fs::metadata(project.path().join(format!("{session}.jsonl"))) {
+                logs.push(RemoteLog { project: name, session: session.to_string(), size: log.len() });
             }
         }
         Ok(logs)
@@ -891,7 +926,7 @@ pub fn pull_node_in_background(
 /// Copy what `remote` has beyond the mirror for the one `session` (not every
 /// log: a machine's Claude directory holds the user's other work too).
 pub fn keep_session(remote: &dyn Remote, local: &Path, session: &str) -> Result<u64> {
-    pull_matching(remote, local, |log| log.session == session)
+    pull_logs(remote, local, || remote.list_session(session))
 }
 
 /// Keep the current copy before changing the environment while a session

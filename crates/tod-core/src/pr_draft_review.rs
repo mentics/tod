@@ -300,8 +300,8 @@ pub fn record_review_phase_heads(fleet: &FleetStore, node: Uuid, cwd: &Workdir) 
 pub fn repo_heads(cwd: &Workdir) -> Result<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
     let mut dirs = vec![cwd.clone()];
-    let paths = cwd.git(&["submodule", "foreach", "--quiet", "--recursive", "echo \"$displaypath\""])?;
-    dirs.extend(paths.lines().map(str::trim).filter(|p| !p.is_empty()).map(|p| cwd.join(p)));
+    let paths = cwd.submodule_paths()?;
+    dirs.extend(paths.iter().map(|p| cwd.join(p)));
     for dir in dirs {
         let origin = dir.git(&["remote", "get-url", "origin"]).unwrap_or_default();
         let Some(repo) = repo_of(&origin) else { continue };
@@ -514,14 +514,14 @@ pub fn repo_dir(cwd: &Workdir, owner: &str, repo: &str) -> Result<Workdir> {
     if remote_is(&origin, owner, repo) {
         return Ok(cwd.clone());
     }
-    let paths = cwd.git(&["submodule", "foreach", "--quiet", "--recursive", "echo \"$displaypath\""])?;
-    if paths.trim().is_empty() {
+    let paths = cwd.submodule_paths()?;
+    if paths.is_empty() {
         // One repository and no other: the pull request's, whatever its
         // `origin` is called (a local mirror, a proxy's URL).
         return Ok(cwd.clone());
     }
     let mut seen = Vec::new();
-    for path in paths.lines().map(str::trim).filter(|p| !p.is_empty()) {
+    for path in &paths {
         let dir = cwd.join(path);
         let origin = dir.git(&["remote", "get-url", "origin"])?;
         if remote_is(&origin, owner, repo) {

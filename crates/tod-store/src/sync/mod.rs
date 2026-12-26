@@ -454,8 +454,45 @@ pub(crate) fn log_existing(conn: &Connection, tables: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// Creates the log tables and (re)creates every sync trigger from the live
-/// schema. Idempotent; run by the migration and on every open.
+/// Makes each of `triggers` (its name, and its whole `CREATE TRIGGER`
+/// statement with no `;` after it; none: the trigger goes) what the database
+/// holds, touching only those that differ, all or none of them. Remaking a
+/// trigger makes every open connection read the whole schema again, so one that
+/// is already right is left alone.
+pub(crate) fn ensure_triggers(conn: &Connection, triggers: &[(String, Option<String>)]) -> Result<()> {
+    let held: std::collections::HashMap<String, String> = conn
+        .prepare("SELECT name, sql FROM main.sqlite_master WHERE type = 'trigger'")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut sql = String::new();
+    for (name, create) in triggers {
+        let held = held.get(name);
+        if held == create.as_ref() {
+            continue;
+        }
+        if held.is_some() {
+            sql.push_str(&format!("DROP TRIGGER {};\n", quote(name)));
+        }
+        if let Some(create) = create {
+            sql.push_str(create);
+            sql.push_str(";\n");
+        }
+    }
+    if sql.is_empty() {
+        return Ok(());
+    }
+    conn.execute_batch("SAVEPOINT ensure_triggers;")?;
+    if let Err(error) = conn.execute_batch(&format!("{sql}RELEASE ensure_triggers;")) {
+        conn.execute_batch("ROLLBACK TO ensure_triggers; RELEASE ensure_triggers;")
+            .with_context(|| format!("could not undo a failed change of triggers ({error})"))?;
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+/// Creates the log tables and makes every sync trigger what the live schema
+/// needs ([`ensure_triggers`]). Idempotent; run by the migration and on every
+/// open.
 pub fn install(conn: &Connection) -> Result<()> {
     conn.execute_batch(CREATE_SYNC_TABLES)?;
     // Which client a change came from (see [`apply_changes_from`]); `NULL`
@@ -476,12 +513,12 @@ pub fn install(conn: &Connection) -> Result<()> {
     if !has_scope {
         conn.execute_batch("ALTER TABLE sync_changes ADD COLUMN scope_node_id BLOB;")?;
     }
-    let mut sql = String::new();
+    let mut triggers = Vec::new();
     for table in SYNCED_TABLES {
-        for op in ["insert", "update", "delete"] {
-            sql.push_str(&format!("DROP TRIGGER IF EXISTS trg_sync_{table}_{op};\n"));
-        }
         let Some(info) = table_info(conn, table)? else {
+            for op in ["insert", "update", "delete"] {
+                triggers.push((format!("trg_sync_{table}_{op}"), None));
+            }
             continue;
         };
         for (op, event, p) in [
@@ -508,22 +545,22 @@ pub fn install(conn: &Connection) -> Result<()> {
             } else {
                 String::new()
             };
-            sql.push_str(&format!(
+            let create = format!(
                 "CREATE TRIGGER trg_sync_{table}_{op} AFTER {event} ON {qt}
                  WHEN (SELECT suppress FROM sync_state WHERE id = 1) = 0 BEGIN
                      {moved}
                      INSERT INTO sync_changes (node_id, scope_node_id, tbl, row_key, op, old_row)
                      VALUES ({node}, {owner}, '{table}', {key}, '{op}', {old_row});
-                 END;\n",
+                 END",
                 qt = quote(table),
                 node = node_expr(table, &info.columns, p),
                 owner = owner_expr(table, &info.columns, p, ""),
                 key = json_of(p, &info.key),
-            ));
+            );
+            triggers.push((format!("trg_sync_{table}_{op}"), Some(create)));
         }
     }
-    conn.execute_batch(&sql).context("failed to install sync triggers")?;
-    Ok(())
+    ensure_triggers(conn, &triggers).context("failed to install sync triggers")
 }
 
 fn decode_value(v: &serde_json::Value) -> Result<SqlValue> {

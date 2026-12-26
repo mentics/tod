@@ -28,9 +28,9 @@ cargo run -p tod -- --data-root "$AGENT_SCRATCH_DIR/tod-root"
 # Type-check across the workspace (matches CI)
 cargo check --workspace --all-targets
 
-# Run all tests (nextest: one process per test, all binaries at once; ~77s warm
-# for the workspace; `cargo test --workspace` ran serially, binary by binary, and
-# had not finished after 10 minutes)
+# Run all tests (nextest: one process per test, all binaries at once; about 5
+# minutes on a busy Mac, less on an idle one; `cargo test --workspace` runs serially,
+# binary by binary, and is far slower)
 cargo nextest run --workspace --no-fail-fast
 
 # Run a single test
@@ -65,6 +65,7 @@ CI runs `cargo check --workspace --all-targets` on Ubuntu, Windows, and macOS. C
 
 - Always run `cargo check` / `cargo test` / `cargo build` with an explicit ~120s timeout, even when you expect them to be fast. Tests can hang intermittently (a spawned process, a port, a wait on stdin); a timeout is cheap insurance and should be the default, not a special case. If 120s proves too short for a particular command, raise it for that command rather than dropping the policy.
 - Scope test runs to what the change actually touches (`cargo nextest run -p tod-store ...`) rather than defaulting to the whole workspace, which pulls in the full UI build. Use `--workspace` when the change is broad or you need the CI-equivalent check.
+- What keeps the suite fast: under nextest a new database is a copy of one that test program migrated once (`fleet::schema::test_template`, in `target/*/deps/test-db-templates`), and on macOS `.config/fast-git.sh` puts the real git ahead of `/usr/bin/git`, Apple's slow launcher. Opening a database parses 860 KB of schema, so reuse a connection rather than open one per read; list submodules with `Workdir::submodule_paths`, never a bare `git submodule foreach`.
 - A test that needs a directory under the temp dir takes it from `tod_test_util::scratch_dir(prefix)` (crate `tod-test-util`, a dev-dependency; removed when the test's thread ends, even on failure) or owns a `tempfile::TempDir`; never a bare `std::env::temp_dir().join(..)` with a hand-written `remove_dir_all` (a failing assert skips it, and 82,000 leaked directories once filled the disk). `scripts/check-test-leaks.sh` catches leaks.
 - Piping through `grep`/`head` to cut noise is fine and preferred — don't remove that just to see more output.
 - If you do intentionally background a long-running command (e.g. an ultra review, a release build), don't just sit idle waiting on it — either continue other work, or if there's nothing else to do, poll it periodically (sleep, then check) rather than blocking indefinitely on a single wait.

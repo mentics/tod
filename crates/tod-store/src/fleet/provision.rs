@@ -2523,6 +2523,9 @@ pub fn location_state(fleet: &FleetStore, paths: &TodPaths, node_id: &str) -> Re
 /// Which commit a submodule is on is not reported.
 fn submodule_dirty_lines(dir: &Workdir) -> Result<Vec<String>> {
     const SCRIPT: &str = r#"git status --porcelain --ignore-submodules=all | while IFS= read -r l; do rest=${l#???}; printf '%s%s/%s\n' "${l%"$rest"}" "$displaypath" "$rest"; done"#;
+    if !dir.has_submodules()? {
+        return Ok(Vec::new());
+    }
     let out = dir.git(&["submodule", "foreach", "--quiet", "--recursive", SCRIPT])?;
     Ok(out.lines().map(str::to_string).filter(|l| !l.trim().is_empty()).collect())
 }

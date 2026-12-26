@@ -1515,3 +1515,30 @@ fn copying_a_nodes_capabilities_copies_every_content_type() {
     );
     let _ = std::fs::remove_dir_all(&a.root);
 }
+
+#[test]
+fn opening_again_leaves_right_triggers_alone_and_repairs_wrong_ones() {
+    let conn = Connection::open_in_memory().unwrap();
+    crate::fleet::schema::apply_migrations(&conn).unwrap();
+    let triggers = || -> Vec<(String, String)> {
+        conn.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let version = || conn.query_row("PRAGMA schema_version", [], |r| r.get::<_, i64>(0)).unwrap();
+    let (wanted, before) = (triggers(), version());
+    crate::fleet::schema::apply_migrations(&conn).unwrap();
+    assert_eq!(version(), before, "opening an up-to-date database rewrote its schema");
+
+    conn.execute_batch(
+        "DROP TRIGGER trg_sync_nodes_insert;
+         DROP TRIGGER trg_sync_nodes_update;
+         CREATE TRIGGER trg_sync_nodes_update AFTER UPDATE ON nodes BEGIN SELECT 1; END;",
+    )
+    .unwrap();
+    crate::fleet::schema::apply_migrations(&conn).unwrap();
+    assert!(triggers() == wanted, "a missing or outdated trigger was not put right");
+}

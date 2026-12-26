@@ -19,12 +19,86 @@ pub fn open_writer_connection(path: &Path) -> Result<Connection> {
             )
         })?;
     }
+    #[cfg(debug_assertions)]
+    test_template::start_from_copy(path)?;
+    open_and_migrate(path)
+}
+
+fn open_and_migrate(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)
         .with_context(|| format!("failed to open fleet database at {}", path.display()))?;
     apply_connection_pragmas(&conn, false)?;
     conn.execute_batch("PRAGMA journal_mode=WAL;")?;
     apply_migrations(&conn)?;
     Ok(conn)
+}
+
+/// A new database under nextest is a copy of one this program already
+/// migrated. Nearly every test makes a store, and replaying every migration
+/// for each took seconds of CPU a test. Compiled only into builds with debug
+/// assertions, and only for a process nextest started; a database that exists
+/// is never touched.
+#[cfg(debug_assertions)]
+mod test_template {
+    use anyhow::{Context, Result};
+    use std::path::{Path, PathBuf};
+
+    pub(super) fn start_from_copy(path: &Path) -> Result<()> {
+        // Set by nextest for each test, and inherited by what a test starts.
+        if std::env::var_os("NEXTEST_RUN_ID").is_none() || path.exists() {
+            return Ok(());
+        }
+        let template = template()?;
+        let dir = path.parent().context("a database path has a parent directory")?;
+        let copy = tempfile::NamedTempFile::new_in(dir)
+            .with_context(|| format!("make a test database in {}", dir.display()))?;
+        std::fs::copy(&template, copy.path())
+            .with_context(|| format!("copy the test database template {}", template.display()))?;
+        match copy.persist_noclobber(path) {
+            Ok(_) => Ok(()),
+            // Another opener made it first: it is theirs.
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Err(error) => Err(error.error).with_context(|| format!("make the test database {}", path.display())),
+        }
+    }
+
+    /// This program's migrated database, made by the first process that asks.
+    /// Named by the program's modification time as well, since a rebuilt
+    /// program may migrate differently.
+    fn template() -> Result<PathBuf> {
+        let exe = std::env::current_exe().context("find this program")?;
+        let built = std::fs::metadata(&exe)?.modified()?.duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+        let program = exe.file_name().context("this program has a name")?.to_string_lossy().into_owned();
+        let dir = exe.parent().context("this program is in a directory")?.join("test-db-templates");
+        let template = dir.join(format!("{program}.{built}.db"));
+        if template.exists() {
+            return Ok(template);
+        }
+        std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
+        let lock = std::fs::File::create(dir.join(format!("{program}.lock")))?;
+        fs2::FileExt::lock_exclusive(&lock).context("wait for the test database template")?;
+        if template.exists() {
+            return Ok(template);
+        }
+        let making = tempfile::TempDir::new_in(&dir)?;
+        let made = making.path().join("tod.db");
+        let conn = super::open_and_migrate(&made).context("migrate the test database template")?;
+        // Seeded from the environment of whoever opens the copy.
+        conn.execute("DELETE FROM git_identity", [])?;
+        // Out of the write-ahead log, so the one file is the whole database.
+        conn.execute_batch("PRAGMA journal_mode=DELETE;")?;
+        conn.close().map_err(|(_, error)| error).context("close the test database template")?;
+        // The templates of this program's earlier builds.
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with(&format!("{program}.")) && name.ends_with(".db") {
+                std::fs::remove_file(entry.path())?;
+            }
+        }
+        std::fs::rename(&made, &template)?;
+        Ok(template)
+    }
 }
 
 /// Open a read-only connection with query-only pragma.
@@ -1475,7 +1549,7 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
     crate::fleet::repos::node_files::ensure_agent_docs(conn)?;
     // The git identity cloud sandboxes author commits as: seeded from this
     // machine's git config when first made (`crate::git_identity`).
-    crate::git_identity::ensure(conn, crate::git_identity::read_local())?;
+    crate::git_identity::ensure(conn, crate::git_identity::read_local)?;
     // The node's timeline of gate checks, command runs and phase changes:
     // synced, not journaled (`crate::node_timeline`).
     conn.execute_batch(crate::node_timeline::CREATE_TABLE)?;

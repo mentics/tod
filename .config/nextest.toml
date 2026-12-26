@@ -1,3 +1,5 @@
+experimental = ["setup-scripts"]
+
 # `cargo nextest run --workspace` runs every test in its own process, all
 # binaries at once, which is several times faster than `cargo test` (one
 # binary after another). Hung tests (a spawned process, a port, a wait on
@@ -8,3 +10,11 @@ slow-timeout = { period = "60s", terminate-after = 3 }
 # Nextest has setup scripts but no teardown, so it cannot fail a run that left
 # files in the temp dir. `scripts/check-test-leaks.sh` does: it runs this same
 # command with TMPDIR set to a fresh empty directory and fails on any leftover.
+
+[scripts.setup.fast-git]
+command = ".config/fast-git.sh"
+
+[[profile.default.scripts]]
+platform = { host = "cfg(target_os = \"macos\")" }
+filter = "all()"
+setup = "fast-git"

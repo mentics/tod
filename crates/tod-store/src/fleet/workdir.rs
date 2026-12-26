@@ -607,6 +607,22 @@ impl Workdir {
         );
     }
 
+    /// Whether this checkout has submodules at all. Asked before every `git
+    /// submodule foreach`, a shell script that takes a quarter of a second
+    /// even to find none.
+    pub fn has_submodules(&self) -> Result<bool> {
+        Ok(!self.git(&["ls-files", "--", ":/.gitmodules"])?.is_empty())
+    }
+
+    /// Every initialized submodule at any depth, by path from here.
+    pub fn submodule_paths(&self) -> Result<Vec<String>> {
+        if !self.has_submodules()? {
+            return Ok(Vec::new());
+        }
+        let paths = self.git(&["submodule", "foreach", "--quiet", "--recursive", "echo \"$displaypath\""])?;
+        Ok(paths.lines().map(str::trim).filter(|p| !p.is_empty()).map(str::to_string).collect())
+    }
+
     /// Whether `self` and `other` are the same directory.
     pub fn same_location(&self, other: &Self) -> bool {
         match (self, other) {

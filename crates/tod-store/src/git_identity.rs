@@ -67,11 +67,12 @@ pub fn read_local() -> Option<GitIdentity> {
 }
 
 /// Makes the table, and when it has no row yet seeds one from `local`
-/// (this machine's git config; none leaves it empty). Idempotent.
-pub fn ensure(conn: &Connection, local: Option<GitIdentity>) -> Result<()> {
+/// (this machine's git config, [`read_local`]; none leaves it empty), which is
+/// asked only then: it runs git. Idempotent.
+pub fn ensure(conn: &Connection, local: impl FnOnce() -> Option<GitIdentity>) -> Result<()> {
     conn.execute_batch(CREATE_TABLE)?;
     if get(conn)?.is_none()
-        && let Some(local) = local
+        && let Some(local) = local()
         && let Ok(identity) = GitIdentity::validated(&local.name, &local.email)
     {
         set(conn, &identity)?;
@@ -117,18 +118,18 @@ mod tests {
     #[test]
     fn seeds_from_local_once_and_never_overwrites() {
         let conn = Connection::open_in_memory().unwrap();
-        ensure(&conn, Some(me())).unwrap();
+        ensure(&conn, || Some(me())).unwrap();
         assert_eq!(get(&conn).unwrap(), Some(me()));
         let other = GitIdentity { name: "Grace".into(), email: "grace@example.com".into() };
         set(&conn, &other).unwrap();
-        ensure(&conn, Some(me())).unwrap();
+        ensure(&conn, || Some(me())).unwrap();
         assert_eq!(get(&conn).unwrap(), Some(other), "a later start keeps what the user set");
     }
 
     #[test]
     fn no_local_identity_leaves_it_unset_and_require_says_how_to_set_it() {
         let conn = Connection::open_in_memory().unwrap();
-        ensure(&conn, None).unwrap();
+        ensure(&conn, || None).unwrap();
         assert_eq!(get(&conn).unwrap(), None);
         let err = require(&conn).unwrap_err().to_string();
         assert!(err.contains("Settings"), "{err}");

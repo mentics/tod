@@ -19,15 +19,9 @@ use tod_store::review_capture::{self, Evidence, FindingLesson, Stay, TurnHead};
 use uuid::Uuid;
 
 fn checkout_heads(cwd: &Workdir, review: bool) -> Result<BTreeMap<String, String>> {
-    let paths = cwd.git(&[
-        "submodule",
-        "foreach",
-        "--quiet",
-        "--recursive",
-        "echo \"$displaypath\"",
-    ])?;
+    let paths = cwd.submodule_paths()?;
     let mut heads = BTreeMap::new();
-    for path in std::iter::once("").chain(paths.lines().filter(|p| !p.is_empty())) {
+    for path in std::iter::once("").chain(paths.iter().map(String::as_str)) {
         ensure!(
             path.is_empty() || safe_path(path),
             "invalid submodule path {path:?}"

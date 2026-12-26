@@ -60,15 +60,7 @@ pub fn capture(dir: &Workdir, branch: &str) -> Result<BTreeMap<String, String>> 
     if let Some(sha) = birth(dir, branch, None)? {
         out.insert(".".to_string(), sha);
     }
-    if dir.git(&["ls-files", "--", ".gitmodules"])?.is_empty() {
-        return Ok(out);
-    }
-    let subs: Vec<String> = dir
-        .git(&["submodule", "foreach", "--recursive", "--quiet", "echo \"$displaypath\""])?
-        .lines()
-        .map(|l| l.trim().to_string())
-        .filter(|l| !l.is_empty())
-        .collect();
+    let subs = dir.submodule_paths()?;
     for rel in &subs {
         // The nearest listed ancestor is the repository that records it.
         let parent_rel = subs.iter().filter(|p| rel.starts_with(&format!("{p}/"))).max_by_key(|p| p.len());
