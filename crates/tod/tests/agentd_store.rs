@@ -252,13 +252,11 @@ fn a_daemon_that_cannot_start_is_reported_with_who_holds_the_store() {
     // Take the store's lock the moment the daemon lets it go (the feed may
     // win the race and start it again first: then stop it again).
     let mut held = None;
-    for _ in 0..10 {
+    wait_for("the store's lock from a stopped daemon", || {
         assert!(client::quit(&root).unwrap() || client::connect(&tod_agentd_client::Paths::new(&root)).is_none());
-        if let Ok(lock) = tod_store::fleet::lock::FleetLock::try_acquire(&root) {
-            held = Some(lock);
-            break;
-        }
-    }
+        held = tod_store::fleet::lock::FleetLock::try_acquire(&root).ok();
+        held.is_some()
+    });
     let held = held.expect("took the store's lock from a stopped daemon");
     let down = || {
         remote::feeds_down().into_iter().find_map(|(r, s)| match s {

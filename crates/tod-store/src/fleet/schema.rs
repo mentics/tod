@@ -36,8 +36,8 @@ fn open_and_migrate(path: &Path) -> Result<Connection> {
 /// A new database under nextest is a copy of one this program already
 /// migrated. Nearly every test makes a store, and replaying every migration
 /// for each took seconds of CPU a test. Compiled only into builds with debug
-/// assertions, and only for a process nextest started; a database that exists
-/// is never touched.
+/// assertions, and only for a test program nextest started; a database that
+/// exists is never touched.
 #[cfg(debug_assertions)]
 mod test_template {
     use anyhow::{Context, Result};
@@ -48,7 +48,13 @@ mod test_template {
         if std::env::var_os("NEXTEST_RUN_ID").is_none() || path.exists() {
             return Ok(());
         }
-        let template = template()?;
+        let exe = std::env::current_exe().context("find this program")?;
+        // Cargo builds test programs into `deps`. Anything else a test starts
+        // (a daemon, `tod-cli`) opens a database the way it does for a user.
+        if exe.parent().and_then(Path::file_name) != Some("deps".as_ref()) {
+            return Ok(());
+        }
+        let template = template(&exe)?;
         let dir = path.parent().context("a database path has a parent directory")?;
         let copy = tempfile::NamedTempFile::new_in(dir)
             .with_context(|| format!("make a test database in {}", dir.display()))?;
@@ -65,9 +71,8 @@ mod test_template {
     /// This program's migrated database, made by the first process that asks.
     /// Named by the program's modification time as well, since a rebuilt
     /// program may migrate differently.
-    fn template() -> Result<PathBuf> {
-        let exe = std::env::current_exe().context("find this program")?;
-        let built = std::fs::metadata(&exe)?.modified()?.duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    fn template(exe: &Path) -> Result<PathBuf> {
+        let built = std::fs::metadata(exe)?.modified()?.duration_since(std::time::UNIX_EPOCH)?.as_nanos();
         let program = exe.file_name().context("this program has a name")?.to_string_lossy().into_owned();
         let dir = exe.parent().context("this program is in a directory")?.join("test-db-templates");
         let template = dir.join(format!("{program}.{built}.db"));

@@ -372,6 +372,10 @@ pub fn follow_changes_with(
 ) -> Result<()> {
     let root = data_root.to_path_buf();
     let writer = DaemonWriter::new(data_root, executable);
+    // Reads the undo history and never starts a daemon: only the loop below
+    // does, so a start that fails is an outage noted at once, not a history
+    // read that tries three times first.
+    let history_reader = DaemonWriter::new(data_root, None);
     let notify = Arc::downgrade(notify);
     std::thread::Builder::new()
         .name("tod-agentd-follow".into())
@@ -390,11 +394,11 @@ pub fn follow_changes_with(
                         note_connected(&root);
                         wait = RETRY_MIN;
                         // The undo stacks as they are now, not only after the next change.
-                        mirror_history(&writer, history.as_ref());
+                        mirror_history(&history_reader, history.as_ref());
                         while let Some(event) = connection.next_event() {
                             match event {
                                 Event::Changed { .. } => {
-                                    mirror_history(&writer, history.as_ref());
+                                    mirror_history(&history_reader, history.as_ref());
                                     let Some(notify) = notify.upgrade() else { return };
                                     notify.notify_waiters();
                                 }
