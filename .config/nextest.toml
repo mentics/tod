@@ -7,6 +7,21 @@ experimental = ["setup-scripts"]
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 3 }
 
+# The everyday tier (`cargo nextest run --workspace -P fast`): about 80% of the
+# tests in about a third of the time. It leaves out the groups that start real
+# daemons and servers or drive real git, and the autopilot's whole runs. The
+# default profile stays the full suite, so a plain or a targeted run never skips
+# a test without saying so. A new slow group belongs in this list.
+[profile.fast]
+default-filter = """
+not (
+  binary_id(/^tod(-supervisor|-orchestrator|-cli)?::/)
+  or package(tod-supervisor)
+  or (package(tod-core) and test(/^(autopilot|lost_work|worktree_release)::/))
+  or (package(tod-store) and test(/^(fleet::(provision|worktree|checkpoint|migration|repos)|sync|overlay)::/))
+)
+"""
+
 # Tests that start real daemons and supervisors take the longest: started first,
 # they do not hold up the end of the run.
 [[profile.default.overrides]]

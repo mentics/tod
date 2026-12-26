@@ -561,7 +561,9 @@ mod tests {
         if let Some(l) = len {
             h += &format!("Content-Length: {l}\r\n");
         }
-        write!(c, "{h}\r\n{body}").unwrap();
+        // In one write: a request refused by its head alone is answered and
+        // closed at once, and a body still on its way would reset the answer.
+        c.write_all(format!("{h}\r\n{body}").as_bytes()).unwrap();
         let mut s = String::new();
         let _ = c.read_to_string(&mut s);
         s.lines().next().unwrap_or("").to_string()

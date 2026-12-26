@@ -49,9 +49,9 @@ mod test_template {
             return Ok(());
         }
         let exe = std::env::current_exe().context("find this program")?;
-        // Cargo builds test programs into `deps`. Anything else a test starts
-        // (a daemon, `tod-cli`) opens a database the way it does for a user.
-        if exe.parent().and_then(Path::file_name) != Some("deps".as_ref()) {
+        // Anything else a test starts (a daemon, `tod-cli`) opens a database
+        // the way it does for a user.
+        if !is_test_program(&exe) {
             return Ok(());
         }
         let template = template(&exe)?;
@@ -66,6 +66,37 @@ mod test_template {
             Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
             Err(error) => Err(error.error).with_context(|| format!("make the test database {}", path.display())),
         }
+    }
+
+    /// Cargo ends a test program's name with a hash (`tod_store-f96447929e0233e4`)
+    /// and gives a program people run a plain one. The rest of the name is a
+    /// crate's, so it has no `-`, unlike an installed daemon's
+    /// (`tod-agentd-ddd2d4f9e99b5177`). Which folder Cargo builds them into has
+    /// changed between versions.
+    fn is_test_program(exe: &Path) -> bool {
+        exe.file_stem()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.rsplit_once('-'))
+            .is_some_and(|(name, hash)| !name.contains('-') && hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+    }
+
+    /// Without the copy every test still passes, only several times slower, so
+    /// nothing else says when it has stopped working (it did on Rust 1.101).
+    #[test]
+    fn a_test_program_starts_from_a_copy() {
+        for (exe, test) in [
+            ("target/debug/deps/tod_store-f96447929e0233e4", true),
+            ("target/debug/build/tod-store/f96447929e0233e4/out/tod_store-f96447929e0233e4.exe", true),
+            ("target/debug/tod-cli", false),
+            ("target/debug/build/tod-cli/0cedb5ab640c6fc7/out/tod_cli", false),
+            (".config/tod/daemon/tod-agentd-ddd2d4f9e99b5177", false),
+        ] {
+            assert_eq!(is_test_program(Path::new(exe)), test, "{exe}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("tod.db");
+        start_from_copy(&db).unwrap();
+        assert_eq!(db.exists(), std::env::var_os("NEXTEST_RUN_ID").is_some(), "a new database is a copy under nextest");
     }
 
     /// This program's migrated database, made by the first process that asks.

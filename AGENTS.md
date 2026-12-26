@@ -28,9 +28,12 @@ cargo run -p tod -- --data-root "$AGENT_SCRATCH_DIR/tod-root"
 # Type-check across the workspace (matches CI)
 cargo check --workspace --all-targets
 
-# Run all tests (nextest: one process per test, all binaries at once; about 2
-# minutes on a busy Mac; `cargo test --workspace` runs serially, binary by
-# binary, and is far slower)
+# The everyday tests: 80% of them, in about 30 seconds. Use this while working.
+cargo nextest run --workspace -P fast --no-fail-fast
+
+# Every test, slow groups included (about 1.5 minutes on a busy Mac): before
+# merging to main. nextest runs one process per test, all binaries at once;
+# `cargo test --workspace` goes binary by binary and is far slower.
 cargo nextest run --workspace --no-fail-fast
 
 # Run a single test
@@ -65,7 +68,8 @@ CI runs `cargo check --workspace --all-targets` on Ubuntu, Windows, and macOS. C
 
 - Always run `cargo check` / `cargo test` / `cargo build` with an explicit ~120s timeout, even when you expect them to be fast. Tests can hang intermittently (a spawned process, a port, a wait on stdin); a timeout is cheap insurance and should be the default, not a special case. If 120s proves too short for a particular command, raise it for that command rather than dropping the policy.
 - Scope test runs to what the change actually touches (`cargo nextest run -p tod-store ...`) rather than defaulting to the whole workspace, which pulls in the full UI build. Use `--workspace` when the change is broad or you need the CI-equivalent check.
-- What keeps the suite fast: under nextest a new database is a copy of one that test program migrated once (`fleet::schema::test_template`, in `target/*/deps/test-db-templates`), and on macOS `.config/fast-git.sh` puts the real git ahead of `/usr/bin/git`, Apple's slow launcher. The tests drive real git, on small throwaway repositories whose remotes are local folders. A git launch costs about 20 ms on a busy Mac, so: a fixture that builds repositories does it inside `tod_test_util::copy_of_repos` (built once per test program, copied per test); `fleet::git_read` answers trivial questions (`rev-parse HEAD`, the current branch) from `.git` itself, for the app too, and leaves anything it is not sure of to git; and `.config/fast-git.sh` turns off fsync and gc for test repositories. A test must not sit out a production wait: shorten it (`shorten_fetch_retries`, `TOD_AGENTD_TEST_STORE_WAIT_MS`). Opening a database parses 860 KB of schema, so reuse a connection rather than open one per read; list submodules with `Workdir::submodule_paths`, never a bare `git submodule foreach`.
+- **Two tiers** (`.config/nextest.toml`). `-P fast` leaves out the slow groups: the autopilot's whole runs, the tests of the daemon, supervisor, orchestrator and `tod-cli` programs, and the store's git and sync tests. Run it for everyday checks, plus the slow group your change touches (`cargo nextest run -p tod-core autopilot::`; a run without `-P fast` skips nothing). Run the full suite once before merging to main, not after every edit.
+- What keeps the suite fast: under nextest a new database is a copy of one that test program migrated once (`fleet::schema::test_template`, beside the test program in `test-db-templates`; a test fails if that stops working, as it did when Rust 1.101 moved test programs), and on macOS `.config/fast-git.sh` puts the real git ahead of `/usr/bin/git`, Apple's slow launcher. The tests drive real git, on small throwaway repositories whose remotes are local folders. A git launch costs about 20 ms on a busy Mac, so: a fixture that builds repositories does it inside `tod_test_util::copy_of_repos` (built once per test program, copied per test); `fleet::git_read` answers trivial questions (`rev-parse HEAD`, the current branch) from `.git` itself, for the app too, and leaves anything it is not sure of to git; and `.config/fast-git.sh` turns off fsync and gc for test repositories. A test must not sit out a production wait: shorten it (`shorten_fetch_retries`, `TOD_AGENTD_TEST_STORE_WAIT_MS`). Opening a database parses 860 KB of schema, so reuse a connection rather than open one per read; list submodules with `Workdir::submodule_paths`, never a bare `git submodule foreach`.
 - A test that needs a directory under the temp dir takes it from `tod_test_util::scratch_dir(prefix)` (crate `tod-test-util`, a dev-dependency; removed when the test's thread ends, even on failure) or owns a `tempfile::TempDir`; never a bare `std::env::temp_dir().join(..)` with a hand-written `remove_dir_all` (a failing assert skips it, and 82,000 leaked directories once filled the disk). `scripts/check-test-leaks.sh` catches leaks.
 - Piping through `grep`/`head` to cut noise is fine and preferred — don't remove that just to see more output.
 - If you do intentionally background a long-running command (e.g. an ultra review, a release build), don't just sit idle waiting on it — either continue other work, or if there's nothing else to do, poll it periodically (sleep, then check) rather than blocking indefinitely on a single wait.

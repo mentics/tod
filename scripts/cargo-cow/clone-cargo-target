@@ -44,6 +44,10 @@ skip() { echo "clone-cargo-target: skipped: $1" >&2; exit 0; }
 fail() { [[ $if_needed == 1 ]] && skip "$1"; echo "clone-cargo-target: $1" >&2; exit 1; }
 quiet() { [[ $if_needed == 1 ]] && exit 0; echo "clone-cargo-target: $1" >&2; exit 1; }
 
+# has_build DIR: DIR/target holds a build. Cargo keeps what it compiles in
+# `<profile>/deps`, or since 1.101 in `<profile>/build/<crate>/<hash>/out`.
+has_build() { compgen -G "$1/target/*/deps" >/dev/null || compgen -G "$1/target/*/build" >/dev/null; }
+
 here="$(git -C "${dest:-.}" rev-parse --show-toplevel 2>/dev/null)" || quiet "${dest:-.} is not in a git repository"
 [[ -f $here/Cargo.toml ]] || quiet "$here has no Cargo.toml"
 here="$(cd "$here" && pwd -P)"
@@ -51,12 +55,11 @@ main="$(git -C "$here" worktree list --porcelain | sed -n '1s/^worktree //p')"
 main="$(cd "$main" && pwd -P)"
 
 if [[ -z $from && $here == "$main" ]]; then quiet "$here is the main checkout: nothing to clone into it"; fi
-if compgen -G "$here/target/*/deps" >/dev/null; then
+if has_build "$here"; then
     quiet "$here/target already holds a build; remove it first if you want a fresh clone"
 fi
 
-# has_build DIR: DIR/target holds a build. busy DIR: prints a held .cargo-lock.
-has_build() { compgen -G "$1/target/*/deps" >/dev/null; }
+# busy DIR: prints a held .cargo-lock.
 busy() {
     local lock
     for lock in "$1"/target/*/.cargo-lock; do
@@ -74,7 +77,7 @@ mtime() { if [[ $os == Darwin ]]; then stat -f %m "$1"; else stat -c %Y "$1"; fi
 if [[ -n $from ]]; then
     from="$(cd "$from" && pwd -P)"
     [[ $from != "$here" ]] || fail "--from is the worktree being filled"
-    has_build "$from" || fail "$from has no built target/*/deps to clone"
+    has_build "$from" || fail "$from has no build in target/ to clone"
     lock="$(busy "$from")" || fail "could not check cargo's locks in $from/target"
     [[ -z $lock ]] || fail "cargo is building in $from ($lock is locked); run again once it finishes"
 else
@@ -95,7 +98,7 @@ else
             echo "$newest $w"
         done | sort -rn | cut -d' ' -f2-
     )
-    [[ ${#candidates[@]} -gt 0 ]] || fail "no checkout of this repository has a built target/*/deps to clone: build in one first"
+    [[ ${#candidates[@]} -gt 0 ]] || fail "no checkout of this repository has a build in target/ to clone: build in one first"
     passed=()
     for c in "${candidates[@]}"; do
         lock="$(busy "$c")" || fail "could not check cargo's locks in $c/target"

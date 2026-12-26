@@ -101,18 +101,16 @@ fn one_client_session_writes_reads_undoes_and_redoes_through_the_daemon() {
     wait_for("redo/undo of one entry: the title to go back", || {
         title(&store, &entries).as_deref() == Some("Before")
     });
-    let mirrored = newest();
-    assert_eq!(
-        mirrored.last().map(|s| (s.id, s.undone_at.is_some())),
-        Some((second.id, true)),
-        "redo/undo of one entry: {mirrored:?}"
-    );
+    // The mirror of the undo history follows on its own, not with the title.
+    wait_for("redo/undo of one entry: the mirror to show it undone", || {
+        newest().last().map(|s| (s.id, s.undone_at.is_some())) == Some((second.id, true))
+    });
 
     store.redo_entry(second.id).unwrap();
     wait_for("redo/undo of one entry: the title to come back", || {
         title(&store, &entries).as_deref() == Some("After")
     });
-    assert!(newest().iter().all(|s| s.undone_at.is_none()), "redo/undo of one entry: nothing left to redo");
+    wait_for("redo/undo of one entry: nothing left to redo", || newest().iter().all(|s| s.undone_at.is_none()));
     assert_eq!(store.redo_last().unwrap(), None, "redo/undo of one entry: redo_last finds nothing");
 
     // Step "undo last": goes through the daemon.
