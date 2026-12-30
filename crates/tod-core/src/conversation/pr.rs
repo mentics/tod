@@ -28,9 +28,10 @@ use crate::process_bundle::{ProcessManifest, TodInstallPaths, state_role_doc};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use tod_store::conversation::ProtocolKind;
+use tod_store::conversation::{ProtocolKind, agent_actor_for};
 use tod_store::fleet::provision::resolve_launch_cwd;
 use tod_store::github::NodePrRepo;
+use tod_store::interview::ACTOR_ENV;
 use tod_store::outline::repos::NodeRepo;
 use uuid::Uuid;
 
@@ -113,10 +114,10 @@ impl Protocol for PrProtocol {
     }
 
     fn turn_env(&self, env: &ProtocolEnv<'_>) -> Vec<(String, String)> {
-        let mut vars = vec![(
-            IMPLEMENT_CONVERSATION_ENV.to_string(),
-            env.conversation_id.to_string(),
-        )];
+        let mut vars = vec![
+            (ACTOR_ENV.to_string(), agent_actor_for(env.conversation_id)),
+            (IMPLEMENT_CONVERSATION_ENV.to_string(), env.conversation_id.to_string()),
+        ];
         if let Ok(node) = node_id(env) {
             vars.push((IMPLEMENT_NODE_ENV.to_string(), node.to_string()));
         }
@@ -511,6 +512,51 @@ mod tests {
     use crate::interview::test_support::fixture;
     use crate::media::MediaPaths;
     use tod_store::conversation::Focus;
+    use tod_store::interview::InterviewCommand;
+
+    #[test]
+    fn pr_session_can_record_its_draft_brief() {
+        let fx = fixture();
+        let focus = Focus::Node(fx.node);
+        let conversation_id = Uuid::new_v4();
+        fx.fleet
+            .interview("test", InterviewCommand::CreateConversation {
+                id: conversation_id,
+                focus,
+                protocol: ProtocolKind::Pr,
+                platform: None,
+                model: None,
+                effort: None,
+            })
+            .unwrap();
+        let media = MediaPaths::discover().expect("media paths");
+        let env = ProtocolEnv {
+            fleet: &fx.fleet,
+            media: &media,
+            data_root: &fx.root,
+            conversation_id,
+            focus,
+        };
+        let (_, actor) = PrProtocol
+            .turn_env(&env)
+            .into_iter()
+            .find(|(key, _)| key == ACTOR_ENV)
+            .expect("the PR session supplies its writer identity");
+        let head = "abcdef1234";
+        fx.fleet
+            .interview(&actor, InterviewCommand::DraftBrief {
+                node_id: fx.node,
+                head: head.into(),
+                summary: "Adds retries.".into(),
+                diagram: None,
+            })
+            .unwrap();
+        let brief = fx.fleet
+            .read(|conn| tod_store::draft_briefs::latest(conn, fx.node))
+            .unwrap()
+            .expect("the brief was saved");
+        assert_eq!(brief.head, head);
+    }
 
     fn decide(report: Option<Value>, continuations: u32, progressed: bool) -> Next {
         let fx = fixture();
