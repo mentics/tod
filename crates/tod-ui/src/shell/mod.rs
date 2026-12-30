@@ -9,6 +9,7 @@ pub const ICONS_USED: &[&str] = &[
 ];
 
 pub mod layout;
+pub(crate) mod panel_export;
 pub mod selection;
 pub mod views;
 pub mod view;

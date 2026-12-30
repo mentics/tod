@@ -5,6 +5,7 @@
 
 use crate::list::InView;
 use super::{
+    panel_export::{MarkdownSources, MountedPanel, PanelSlot},
     layout::{Anchor, Axis, Dir, Follow, History, Layout, PUSH_STEP, Panel, SlotId},
     views::Views,
 };
@@ -27,6 +28,8 @@ pub enum Menu {
     Layout,
     Views,
     SetPanel,
+    /// Actions for a panel that cannot be replaced in place.
+    PanelActions(SlotId),
     /// What the focused slot follows (REQ-FOLLOW-01).
     Follow,
     /// Naming a view: a new copy of this one (`true`), or this one renamed.
@@ -347,6 +350,7 @@ pub struct Shell {
     pub available: Rc<Vec<(Panel, String)>>,
     themes: Rc<zgx::theme::Themes>,
     shown_of: Option<ShownOf>,
+    mounted_panels: Rc<std::cell::RefCell<Vec<std::rc::Weak<MountedPanel>>>>,
     tasks: zgx_desktop::TaskSpawner,
     /// Title bars panels draw themselves, by panel kind (`Window`: a slot's
     /// title is what it shows).
@@ -444,6 +448,7 @@ impl Shell {
             pages: Default::default(),
             search_entries: Default::default(),
             titles: Default::default(),
+            mounted_panels: Default::default(),
             settings_page: cx.ui.signal("Appearance"),
             settings_query: cx.ui.signal(String::new()),
             name_text: cx.ui.signal(String::new()),
@@ -1474,10 +1479,10 @@ impl Shell {
             push("layout", &entry, label, shortcut, "layout slot panel split resize span remove follow window");
         }
         for entry in self.entries(Menu::SetPanel) {
-            // New, Open and Create from selection are the app's own commands.
+            // The palette's Set Panel commands replace the focused panel.
             if matches!(
                 entry.id.as_str(),
-                "set-panel-new-collection" | "set-panel-open-collection" | "set-panel-create-from-selection"
+                "copy-panel-markdown" | "set-panel-new-collection" | "set-panel-open-collection" | "set-panel-create-from-selection"
             ) {
                 continue;
             }
@@ -1710,8 +1715,14 @@ impl Shell {
                         }),
                     ));
                 }
+                let layout = self.layout();
+                let slot = layout.focus();
+                if layout.panel(slot).is_some() {
+                    out.push(Entry { divided: true, ..Self::copy_panel_entry(slot) });
+                }
                 out
             }
+            Menu::PanelActions(slot) => vec![Self::copy_panel_entry(slot)],
             Menu::OpenCollection => {
                 let focus = self.layout().focus();
                 let shown = self.shown_collection(focus);
@@ -1818,6 +1829,50 @@ impl Shell {
             }
             _ => Vec::new(),
         }
+    }
+
+    fn copy_panel_entry(slot: SlotId) -> Entry {
+        Entry {
+            id: "copy-panel-markdown".into(),
+            label: "Copy panel as Markdown".into(),
+            checked: false,
+            divided: false,
+            run: Rc::new(move |shell| shell.copy_panel(slot)),
+        }
+    }
+
+    fn copy_panel(&self, slot: SlotId) {
+        self.close_menu();
+        let layout = self.layout();
+        let panel = self.mounted_panels.borrow().iter().filter_map(std::rc::Weak::upgrade)
+            .find(|panel| (panel.slot)(&layout) == Some(slot));
+        let result = panel.ok_or("The panel is no longer open.").and_then(|panel| {
+            let title = layout.panel_name(slot).ok_or("The panel is no longer open.")?;
+            panel.copy(&title)
+        });
+        match result {
+            Ok(()) => self.toast("Panel copied as Markdown".into()),
+            Err(error) => {
+                self.state.update(|state| state.error = format!("Could not copy the panel. {error}"));
+            }
+        }
+    }
+
+    fn exportable_panel(&self, slot: PanelSlot, view: View) -> View {
+        let mounted = self.mounted_panels.clone();
+        component(move |cx| {
+            let platform = cx.try_service::<zgx::platform::PlatformService>();
+            let sources = MarkdownSources::default();
+            let panel_sources = sources.clone();
+            let view = view.on_mount(move |node| {
+                let panel = Rc::new(MountedPanel { slot, node: node.clone(), platform, sources: panel_sources });
+                let mut mounted = mounted.borrow_mut();
+                mounted.retain(|panel| panel.strong_count() > 0);
+                mounted.push(Rc::downgrade(&panel));
+                node.retain(panel);
+            });
+            zgx::compose::provide(sources, view)
+        })
     }
 
     /// Keys of an open Views, Layout or Set Panel menu: arrows move, Enter picks.
@@ -2427,7 +2482,7 @@ impl Shell {
         if !primary
             && !modifiers.alt
             && self.state.with_untracked(|state| {
-                matches!(state.menu, Some(Menu::Views | Menu::Layout | Menu::SetPanel | Menu::Resize | Menu::Source(_) | Menu::OpenCollection | Menu::NavigateTo))
+                matches!(state.menu, Some(Menu::Views | Menu::Layout | Menu::SetPanel | Menu::PanelActions(_) | Menu::Resize | Menu::Source(_) | Menu::OpenCollection | Menu::NavigateTo))
             })
             && self.menu_key(key)
         {
@@ -2823,22 +2878,18 @@ impl Shell {
     /// body, and the focus edge. `locate` says which slot it is in now.
     fn frame(
         &self,
-        locate: Rc<dyn Fn(&Layout) -> Option<SlotId>>,
+        locate: PanelSlot,
         panel: Panel,
         id: String,
         title: Option<String>,
         body: View,
     ) -> View {
-        let tab_shell = self.clone();
-        let tip_shell = self.clone();
         let rect_shell = self.clone();
         let click_shell = self.clone();
         let rect_locate = locate.clone();
         let click_locate = locate.clone();
-        let tab = panel.icon_name();
         let kind = panel.kind_name();
-        let set_panel = (panel != Panel::Keys).then(|| locate.clone());
-        let icon_id = id.clone();
+        let tab = self.panel_tab(&panel, format!("{id}-set-panel"), locate.clone(), panel != Panel::Keys);
         let own = self.titles.borrow().get(kind).cloned();
         let title_view = match (own, title) {
             (Some(own), _) => {
@@ -2868,7 +2919,7 @@ impl Shell {
         };
         let pin = (matches!(panel, Panel::Inspector | Panel::Conversation) && self.shown_of.is_some())
             .then(|| self.pin(locate.clone()));
-        column()
+        let frame = column()
             .id(id)
             // The layer slots lie on lets the pointer through, and so would a
             // menu opened in one: a press on its item would only close it.
@@ -2916,37 +2967,50 @@ impl Shell {
                     .h(theme::SLOT_TITLE_HEIGHT)
                     .w_full()
                     .items_center()
-                    .child(match set_panel {
-                        // The Keys slot never takes focus, so it has none to set.
-                        None => div().w(32.).h_full().items_center().justify_center().accessible_label(kind).child(icon(tab, 16.)),
-                        Some(locate) => tip(&tip_shell, if cfg!(target_os = "macos") { "Set panel  ⌘P" } else { "Set panel  Ctrl+P" }, move || {
-                            let (shell, open, locate) = (tab_shell.clone(), tab_shell.clone(), locate.clone());
-                            button()
-                                .id(format!("{icon_id}-set-panel"))
-                                .accessible_label(format!("{kind}: set panel"))
-                                .focusable(false)
-                                .w(32.)
-                                .h_full()
-                                .px(0.)
-                                .items_center()
-                                .justify_center()
-                                .bg(rgba(0))
-                                .hover(|style| style.bg(rgba(theme::theme().hover)))
-                                .reactive_style(move || Styles::new().text_color(rgba(shell.tk().text_secondary)))
-                                .child(icon(tab, 16.))
-                                .on_click(move || {
-                                    if let Some(slot) = locate(&open.layout()) {
-                                        open.focus(slot);
-                                        open.open_menu(Menu::SetPanel);
-                                    }
-                                })
-                        }),
-                    })
+                    .child(tab)
                     .child(title_view)
                     .child(div().grow())
                     .children(pin),
             )
-            .child(div().grow().min_h(0.).child(body))
+            .child(div().grow().min_h(0.).child(body));
+        self.exportable_panel(locate, frame)
+    }
+
+    fn panel_tab(&self, panel: &Panel, id: String, locate: PanelSlot, replaceable: bool) -> View {
+        let shell = self.clone();
+        let kind = panel.kind_name();
+        let glyph = panel.icon_name();
+        let label = if replaceable {
+            format!("{kind}\nChange panel  {SET_PANEL_KEYS}")
+        } else {
+            kind.to_string()
+        };
+        tip(self, label, move || {
+            let (style, open, locate) = (shell.clone(), shell.clone(), locate.clone());
+            button()
+                .id(id.clone())
+                .accessible_label(if replaceable { format!("{kind}, change panel") } else { format!("{kind}, panel actions") })
+                .focusable(false)
+                .w(32.)
+                .h_full()
+                .px(0.)
+                .items_center()
+                .justify_center()
+                .bg(rgba(0))
+                .hover(|style| style.bg(rgba(theme::theme().hover)))
+                .reactive_style(move || Styles::new().text_color(rgba(style.tk().text_secondary)))
+                .child(icon(glyph, 16.))
+                .on_click(move || {
+                    if let Some(slot) = locate(&open.layout()) {
+                        if replaceable {
+                            open.focus(slot);
+                            open.open_menu(Menu::SetPanel);
+                        } else {
+                            open.open_menu(Menu::PanelActions(slot));
+                        }
+                    }
+                })
+        })
     }
 
     /// The pin: what the slot follows. Outline for a panel, filled for one item.
@@ -3170,70 +3234,59 @@ impl Shell {
                     None => text(kind).px(10.).text_size(theme::TEXT_MD).grow(),
                 };
                 let id = if panel == Panel::Inspector { "float-inspector".to_string() } else { format!("peek-{}", kind.to_lowercase().replace(' ', "-")) };
-                Some(
-                    column()
-                        .id(id)
-                        .absolute()
-                        .overflow_hidden()
-                        .rounded(theme::RADIUS_XL)
-                        .border(1.)
-                        .reactive_style(move || {
-                            let state = style.state.get();
-                            let layout = state.views.layout();
-                            let Some(rect) = layout.rect(slot) else { return Styles::new().hidden() };
-                            let t = state.appearance.theme.tokens();
-                            let focused = layout.focus() == slot;
-                            // Opaque: the slots under a peek must not show through it.
-                            place(rect).bg(rgba(t.menu)).border_color(rgba(if focused && state.active {
-                                t.focus_edge
-                            } else {
-                                t.border_strong
-                            }))
-                        })
-                        .on_event(move |event: &mut EventContext| {
-                            // Keys lists the focused slot's keys: a click in it leaves focus where it is.
-                            if event.phase != EventPhase::Bubble
-                                && matches!(event.event, InputEvent::PointerDown { .. })
-                                && click.layout().panel(slot) != Some(&Panel::Keys)
-                            {
-                                click.focus(slot);
-                            }
-                        })
-                        .child(
-                            row()
-                                .h(theme::SLOT_TITLE_HEIGHT)
-                                .w_full()
-                                .items_center()
-                                .child(
-                                    div()
-                                        .w(32.)
-                                        .h_full()
-                                        .items_center()
-                                        .justify_center()
-                                        .accessible_label(kind)
-                                        .reactive_style({
-                                            let shell = shell.clone();
-                                            move || Styles::new().text_color(rgba(shell.tk().text_secondary))
-                                        })
-                                        .child(icon(panel.icon_name(), 16.)),
-                                )
-                                .child(title)
-                                .child(
-                                    icon_button(&shell, "split-columns", "Dock in a slot")
-                                        .id("float-dock")
-                                        .on_click(move || dock.dock_float())
-                                        .tooltip(Tooltip::from("Dock in a slot").delay(shell.hover_delay())),
-                                )
-                                .child(
-                                    icon_button(&shell, "close", "Close")
-                                        .id("float-close")
-                                        .mr(6.)
-                                        .on_click(move || close.close_float())
-                                        .tooltip(Tooltip::from("Close").delay(shell.hover_delay())),
-                                ),
-                        )
-                        .child(div().grow().min_h(0.).child(make(slot))),
-                )
+                let locate: PanelSlot = Rc::new(move |layout| layout.float().filter(|f| f.slot == slot).map(|f| f.slot));
+                let tab = shell.panel_tab(&panel, format!("{id}-panel-actions"), locate.clone(), false);
+                let frame = column()
+                    .id(id)
+                    .absolute()
+                    .overflow_hidden()
+                    .rounded(theme::RADIUS_XL)
+                    .border(1.)
+                    .reactive_style(move || {
+                        let state = style.state.get();
+                        let layout = state.views.layout();
+                        let Some(rect) = layout.rect(slot) else { return Styles::new().hidden() };
+                        let t = state.appearance.theme.tokens();
+                        let focused = layout.focus() == slot;
+                        // Opaque: the slots under a peek must not show through it.
+                        place(rect).bg(rgba(t.menu)).border_color(rgba(if focused && state.active {
+                            t.focus_edge
+                        } else {
+                            t.border_strong
+                        }))
+                    })
+                    .on_event(move |event: &mut EventContext| {
+                        // Keys lists the focused slot's keys: a click in it leaves focus where it is.
+                        if event.phase != EventPhase::Bubble
+                            && matches!(event.event, InputEvent::PointerDown { .. })
+                            && click.layout().panel(slot) != Some(&Panel::Keys)
+                        {
+                            click.focus(slot);
+                        }
+                    })
+                    .child(
+                        row()
+                            .h(theme::SLOT_TITLE_HEIGHT)
+                            .w_full()
+                            .items_center()
+                            .child(tab)
+                            .child(title)
+                            .child(
+                                icon_button(&shell, "split-columns", "Dock in a slot")
+                                    .id("float-dock")
+                                    .on_click(move || dock.dock_float())
+                                    .tooltip(Tooltip::from("Dock in a slot").delay(shell.hover_delay())),
+                            )
+                            .child(
+                                icon_button(&shell, "close", "Close")
+                                    .id("float-close")
+                                    .mr(6.)
+                                    .on_click(move || close.close_float())
+                                    .tooltip(Tooltip::from("Close").delay(shell.hover_delay())),
+                            ),
+                    )
+                    .child(div().grow().min_h(0.).child(make(slot)));
+                Some(shell.exportable_panel(locate, frame))
             },
         )
     }
@@ -3387,10 +3440,11 @@ impl Shell {
             let in_view = InView::default();
             let mut list = column().gap(2.).p(6.).w(240.);
             match menu {
-                Menu::Views | Menu::Layout | Menu::SetPanel | Menu::Resize | Menu::Source(_) | Menu::OpenCollection | Menu::NavigateTo => {
+                Menu::Views | Menu::Layout | Menu::SetPanel | Menu::PanelActions(_) | Menu::Resize | Menu::Source(_) | Menu::OpenCollection | Menu::NavigateTo => {
                     let heading = match menu {
                         Menu::Views => "Views".to_string(),
                         Menu::OpenCollection => "Open collection".to_string(),
+                        Menu::PanelActions(slot) => shell.layout().panel_name(slot).unwrap_or_else(|| "Panel".into()),
                         Menu::NavigateTo => "Navigate to".to_string(),
                         Menu::Resize => {
                             let layout = shell.state.with_untracked(|s| s.views.layout().clone());
@@ -3626,11 +3680,15 @@ impl Shell {
             }
             // Navigate to opens under the focused slot's title, where the item is
             // named; Set Panel (and Open collection, from it) under its type icon.
-            if matches!(menu, Menu::NavigateTo | Menu::SetPanel | Menu::OpenCollection) {
+            if matches!(menu, Menu::NavigateTo | Menu::SetPanel | Menu::PanelActions(_) | Menu::OpenCollection) {
                 let left = if menu == Menu::NavigateTo { 36. } else { 4. };
                 let rect = shell.state.with_untracked(|s| {
                     let layout = s.views.layout();
-                    layout.rects().get(&layout.focus()).copied().or_else(|| layout.float().map(|f| f.anchor.rect()))
+                    let slot = match menu {
+                        Menu::PanelActions(slot) => slot,
+                        _ => layout.focus(),
+                    };
+                    layout.rect(slot)
                 });
                 if let Some(rect) = rect {
                     return Some(
@@ -3908,12 +3966,13 @@ fn icon_button(shell: &Shell, name: &'static str, label: &str) -> View {
 
 /// `build()` with a tooltip that appears after Settings › Appearance's hover delay,
 /// rebuilt when the delay changes.
-pub(super) fn tip(shell: &Shell, text_: &'static str, build: impl Fn() -> View + 'static) -> View {
+pub(super) fn tip(shell: &Shell, text_: impl Into<String>, build: impl Fn() -> View + 'static) -> View {
     let selector = shell.clone();
     let delay = shell.clone();
+    let text_ = text_.into();
     switch(
         move || selector.state.with(|s| s.appearance.hover_ms),
-        move |_, _| build().tooltip(Tooltip::from(text_).delay(delay.hover_delay())),
+        move |_, _| build().tooltip(Tooltip::from(text_.clone()).delay(delay.hover_delay())),
     )
 }
 

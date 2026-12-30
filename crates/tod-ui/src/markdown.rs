@@ -330,7 +330,8 @@ fn draw(source: &str, id: &str, size: f32, weight: u16, selectable: bool, open: 
     if blocks.len() == 1
         && let Block::Paragraph(runs) = &blocks[0]
     {
-        return rich_text().id(id).selectable(selectable).w_full().min_w(0.).text_wrap(true).children(spans(runs, size, weight, open)).into();
+        let prose = rich_text().id(id).selectable(selectable).w_full().min_w(0.).text_wrap(true).children(spans(runs, size, weight, open));
+        return crate::shell::panel_export::with_markdown(source, prose.into());
     }
     let mut out = column().w_full().min_w(0.).gap(6.).id(id);
     for (n, block) in blocks.iter().enumerate() {
@@ -369,7 +370,7 @@ fn draw(source: &str, id: &str, size: f32, weight: u16, selectable: bool, open: 
                 .selectable(selectable),
         });
     }
-    out.into()
+    crate::shell::panel_export::with_markdown(source, out.into())
 }
 
 #[cfg(test)]
