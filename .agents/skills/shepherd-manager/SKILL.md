@@ -189,7 +189,7 @@ you must deploy one without a pass, say so in your report.
    such a shepherd is dead; release its nodes and `L signal retire --owner <id>`.
 2. Save a survey: `survey.py <root> <the items in L scope list> --save <state dir>/pre-deploy.json`.
 3. From the repository's **main checkout** (the first entry of `git worktree
-   list`; the live app runs from its `target/dev-fast/`), never a worktree,
+   list`; the live app runs from its `target/debug/`), never a worktree,
    whose build is cold and is deleted with it. Note `L status`'s `version`,
    then `git pull --ff-only origin main` there; refuse to deploy if it has
    local changes or cannot fast-forward, and tell the user. If `version`
@@ -197,7 +197,7 @@ you must deploy one without a pass, say so in your report.
    running shepherds are on the old files: retire them after the deploy (see
    below).
    1. `scripts/build.sh --data-root <root>`: builds the host binaries
-      (dev-fast) and the Linux sandbox binaries, each only if stale, and
+      and the Linux sandbox binaries, each only if stale, and
       reports whether the orchestrator and the watchdog are out of date.
    2. `scripts/deploy.sh` (no arguments; it uses the default root): deploys
       the shared orchestrator and the watchdog when stale and refreshes tod's

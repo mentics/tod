@@ -132,7 +132,7 @@ fn emit_git_identity(manifest_dir: &Path) {
 
 /// Whether this is the `release` profile itself. `PROFILE` cannot tell:
 /// it is `release` for every profile that inherits from release, which
-/// includes `dev-fast`, the one `scripts/run.sh` builds. The profile's own
+/// includes `sandbox-fast`. The profile's own
 /// name is the directory cargo builds it in (`<target>/[<triple>/]<profile>/
 /// build/<pkg>-<hash>/out`).
 fn is_release_profile() -> bool {

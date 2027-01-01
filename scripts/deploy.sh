@@ -31,10 +31,10 @@ if [[ -z $root ]]; then
 fi
 
 scripts/build.sh --data-root "$root"
-# The tod-sandbox build.sh just made (dev-fast). Not `cargo run --release`: that
+# The tod-sandbox build.sh just made. Not `cargo run --release`: that
 # is a second, fully optimized build of tod-sandbox-cli and everything under it
 # (about a minute) for a command that waits on the network.
-tod_sandbox=(target/dev-fast/tod-sandbox --data-root "$root")
+tod_sandbox=(target/debug/tod-sandbox --data-root "$root")
 # The orchestrator and the watchdog are judged by the orchestrator artifact
 # alone: a supervisor-only change does not make them stale.
 want="$(sandbox_source_hash orchestrator)"

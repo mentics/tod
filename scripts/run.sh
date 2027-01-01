@@ -25,4 +25,4 @@ if [[ -z "${SKIP_BUILD:-}" ]]; then
     scripts/build.sh ${build_args[@]+"${build_args[@]}"}
 fi
 
-exec cargo run --profile dev-fast -p tod -- "$@"
+exec cargo run -p tod -- "$@"

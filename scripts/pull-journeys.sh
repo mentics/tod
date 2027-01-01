@@ -18,4 +18,4 @@ for a in "$@"; do
     if [ "$a" = "--watch" ]; then once=; else args+=("$a"); fi
 done
 
-cargo run --release -q -p tod-journeys -- pull $once "${args[@]}"
+cargo run -q -p tod-journeys -- pull $once "${args[@]}"

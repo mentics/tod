@@ -16,4 +16,4 @@ $pull = @('pull')
 if (-not $Watch) { $pull += '--once' }
 if ($JourneysHome) { $pull += @("--home", $JourneysHome) }
 
-cargo run --release -q -p tod-journeys -- @pull
+cargo run -q -p tod-journeys -- @pull

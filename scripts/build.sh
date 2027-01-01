@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Brings everything a dev `tod` runs up to date, doing only what is stale:
-#   1. host binaries (tod, tod-agentd, tod-cli, tod-sandbox, tod-zed-shim),
-#      dev-fast profile: cargo's own fingerprints make this a no-op when fresh;
+#   1. host binaries (tod, tod-agentd, tod-cli, tod-sandbox, tod-zed-shim):
+#      cargo's own fingerprints make this a no-op when fresh;
 #   2. Linux sandbox binaries (tod-relay, tod-supervisor, tod-orchestrator,
 #      tod-cli, ...) in target/sandbox/: rebuilt when a hash of their sources
 #      differs from target/sandbox/.source-hash, or a binary is missing;
@@ -98,7 +98,7 @@ fi
 
 echo "==> host binaries"
 host_status=0
-cargo build --profile dev-fast -p tod -p tod-cli -p tod-sandbox-cli -p tod-zed-shim || host_status=$?
+cargo build -p tod -p tod-cli -p tod-sandbox-cli -p tod-zed-shim || host_status=$?
 
 [[ $sandbox == 1 ]] || { echo "==> sandbox binaries and cloud checks skipped (--no-sandbox)"; exit "$host_status"; }
 

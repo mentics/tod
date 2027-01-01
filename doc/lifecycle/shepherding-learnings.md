@@ -80,7 +80,7 @@ it. Check after any send-back that it converges: it did (one send-back).
 - **Stale `needs_human` outcome (ENG-3559).** The outcome kept saying a decision
   was pending after every decision was answered, so the runner did not resume.
 - **No `timeout` on macOS, and `$T` does not word-split in zsh.** Call the
-  deployed `tod-cli` (`target/dev-fast/tod-cli`) by full path.
+  deployed `tod-cli` (`target/debug/tod-cli`) by full path.
 
 ## Process pitfalls
 

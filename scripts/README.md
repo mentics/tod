@@ -32,7 +32,7 @@ through; run `tod-sandbox orchestrator <options>` directly when you need one.
 ## What `build.sh` checks
 
 1. **Host binaries** (`tod`, `tod-agentd`, `tod-cli`, `tod-sandbox`,
-   `tod-zed-shim`): `cargo build --profile dev-fast`. Cargo's own fingerprints
+   `tod-zed-shim`): `cargo build`. Cargo's own fingerprints
    make this under a second when nothing changed. Steps 1 and 2 run at the
    same time (their output is shown one after the other).
 2. **Linux sandbox binaries** (`tod-relay`, `tod-supervisor`,

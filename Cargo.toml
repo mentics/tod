@@ -14,15 +14,20 @@ resolver = "2"
 debug = false
 strip = "symbols"
 
-# The one profile for check, test, run and build. Our crates compile fast
+# The one profile for check, test, run and build, by hand and in scripts, so a
+# checkout holds one set of artifacts (target/debug). `release` is only for what
+# ships (scripts/install.sh, release.sh, macos-app.sh). Our crates compile fast
 # (opt-level 0, incremental); dependencies are optimized and carry no debug info
 # or symbols, so GPU-heavy code (zgx) runs at speed.
 [profile.dev]
 # Line tables only: stack traces with file and line, no full debug info.
 debug = "line-tables-only"
-# "packed" writes one .dSYM per binary; "unpacked" leaves a .o per codegen unit
-# in target/ (about 180k files in a debug build), which makes clones and deletes slow.
-split-debuginfo = "packed"
+# No dSYM: packing one took longer than the link itself, on every rebuild. Stack
+# traces still name file and line in our library crates (macOS reads them from
+# the .rlib files in target/), but not in the binary crate itself. "unpacked"
+# links as fast but leaves every .o it ever made in target/ (about 180k files),
+# which makes clones and deletes slow.
+split-debuginfo = "off"
 # Incremental keeps edits fast; `cargo sweep` bounds its disk use.
 incremental = true
 
@@ -38,7 +43,7 @@ opt-level = 3
 # `sandbox-fast`: the Linux binaries that run in cloud sandboxes and the cloud
 # orchestrator, as scripts/build.sh and deploy.sh build them. Dependencies stay
 # fully optimized (they compile once: bundled SQLite, ring, tokio), and our own
-# crates are built the way dev-fast builds them, incrementally at opt-level 1,
+# crates are built incrementally at opt-level 1,
 # which takes a change to tod-store from about 40s to a few. What they do is
 # wait on the network and on git, so the lower optimization costs nothing
 # measurable. `scripts/build-sandbox-binaries.sh --release` builds the fully
@@ -53,84 +58,6 @@ codegen-units = 256
 opt-level = 3
 codegen-units = 16
 incremental = false
-
-# `dev-fast`: day-to-day `cargo run`, with dependencies (zgx's GPU code) fully
-# optimized and our own crates dialed back for fast incremental rebuilds.
-# Usage: cargo run --profile dev-fast -p tod
-[profile.dev-fast]
-inherits = "release"
-incremental = true
-split-debuginfo = "packed"
-# Keep symbols here: this is the profile that gets debugged.
-strip = "none"
-
-[profile.dev-fast.package.tod]
-opt-level = 0
-debug = "line-tables-only"
-codegen-units = 256
-# No dSYM: packing one took longer than the link itself, on every rebuild. Stack
-# traces still name file and line in our library crates (macOS reads them from
-# the .rlib files in target/), but not in the binary crate itself. "unpacked"
-# links as fast but leaves every .o it ever made in target/.
-split-debuginfo = "off"
-
-[profile.dev-fast.package.tod-ui]
-opt-level = 0
-debug = "line-tables-only"
-codegen-units = 256
-
-[profile.dev-fast.package.tod-visual-design]
-opt-level = 0
-debug = "line-tables-only"
-codegen-units = 256
-
-[profile.dev-fast.package.tod-core]
-opt-level = 0
-debug = "line-tables-only"
-codegen-units = 256
-
-[profile.dev-fast.package.tod-store]
-opt-level = 0
-debug = "line-tables-only"
-codegen-units = 256
-
-[profile.dev-fast.package.tod-agent]
-opt-level = 0
-debug = "line-tables-only"
-codegen-units = 256
-
-[profile.dev-fast.package.tod-cli]
-opt-level = 0
-debug = "line-tables-only"
-codegen-units = 256
-split-debuginfo = "off"
-
-[profile.dev-fast.package.tod-integration]
-opt-level = 0
-debug = "line-tables-only"
-codegen-units = 256
-
-# Optimized and incremental together once left a stale `.llvm.` symbol
-# reference in tod-agentd-client, so the link failed until a clean.
-[profile.dev-fast.package.tod-agentd-client]
-opt-level = 0
-debug = "line-tables-only"
-codegen-units = 256
-
-[profile.dev-fast.package.tod-agentd]
-opt-level = 0
-debug = "line-tables-only"
-codegen-units = 256
-
-[profile.dev-fast.package.tod-build-info]
-opt-level = 0
-debug = "line-tables-only"
-codegen-units = 256
-
-[profile.dev-fast.package.tod-build-stamp]
-opt-level = 0
-debug = "line-tables-only"
-codegen-units = 256
 
 # The zgx fork's patched dependencies; the same rev as crates/tod-ui's zgx.
 [patch.crates-io]
